@@ -769,8 +769,10 @@
       :is-open="showBulkEditModal"
       :selected-count="bulkEditIds.size"
       :selected-ids="bulkEditIds"
+      :selected-ids-ordered="orderedBulkEditIds"
       @close="closeBulkEdit"
       @saved="handleBulkEditSaved"
+      @organize="organizeAfterBulkEdit"
     />
 
     <!-- Edit Audiobook Modal -->
@@ -951,7 +953,7 @@ import { evaluateRules } from '@/utils/customFilterEvaluator'
 import type { RuleLike } from '@/utils/customFilterEvaluator'
 import { computeAudiobookStatus, formatAudiobookStatus } from '@/utils/audiobookStatus'
 import { safeText } from '@/utils/textUtils'
-import { formatSeriesMemberships } from '@/utils/seriesUtils'
+import { formatSeriesMemberships, getBookSeriesNames } from '@/utils/seriesUtils'
 import { getPlaceholderUrl } from '@/utils/placeholder'
 import { errorTracking } from '@/services/errorTracking'
 import { isLikelyBackendImageUrl, useProtectedImages } from '@/composables/useProtectedImages'
@@ -1510,27 +1512,6 @@ watch(groupBy, (v) => {
 
 // (grouping sync handled earlier in file)
 
-// All series a book belongs to (deduped), so a multi-series book is grouped under each
-// of its series rather than only its primary. Falls back to the legacy single series.
-function getBookSeriesNames(book: Audiobook): string[] {
-  const memberships = book.seriesMemberships
-  if (memberships && memberships.length > 0) {
-    const names: string[] = []
-    const seen = new Set<string>()
-    for (const membership of memberships) {
-      const name = (membership.seriesName || '').trim()
-      if (!name) continue
-      const dedupeKey = name.toLowerCase()
-      if (seen.has(dedupeKey)) continue
-      seen.add(dedupeKey)
-      names.push(name)
-    }
-    if (names.length > 0) return names
-  }
-  const legacy = (book.series || '').trim()
-  return legacy ? [legacy] : []
-}
-
 // The collections a book is listed under in the Authors and Series groups; none means no card
 function getGroupKeys(book: Audiobook): string[] {
   if (groupBy.value === 'authors') return book.authors?.[0] ? [book.authors[0]] : []
@@ -1932,6 +1913,11 @@ const qualityProfiles = ref<QualityProfile[]>([])
 const showBulkEditModal = ref(false)
 // The books Bulk Edit acts on, taken when it opens, as Organize and Repair take theirs
 const bulkEditIds = ref<Set<number>>(new Set())
+// The books being edited in the order this view shows them, so bulk per-book numbering starts
+// from what the user sees rather than from Set insertion order.
+const orderedBulkEditIds = computed(() =>
+  audiobooks.value.filter((book) => bulkEditIds.value.has(book.id)).map((book) => book.id),
+)
 const showOrganizeModal = ref(false)
 const organizeAudiobookIds = ref<number[]>([])
 // Organize opened by Repair, as its last step
@@ -2479,6 +2465,14 @@ function closeBulkEdit() {
 function showOrganize() {
   organizeAudiobookIds.value = [...selectedShownIds.value]
   isOrganizeFromRepair.value = false
+  showOrganizeModal.value = true
+}
+
+// Offered after a bulk series change: the folder pattern points somewhere new, so show the
+// rename preview rather than moving anything as part of the save.
+function organizeAfterBulkEdit(ids: number[]) {
+  showBulkEditModal.value = false
+  organizeAudiobookIds.value = ids
   showOrganizeModal.value = true
 }
 

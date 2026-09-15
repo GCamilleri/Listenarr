@@ -256,6 +256,16 @@
           Edit Selected
         </button>
         <button
+          v-if="isSeriesCollection && selectableAudiobookCount > 0"
+          class="toolbar-btn"
+          data-testid="move-all-to-series"
+          :disabled="!libraryReady"
+          @click="moveAllToSeries"
+        >
+          <PhBooks />
+          Move all to series...
+        </button>
+        <button
           v-if="selectedCount > 0"
           class="toolbar-btn"
           :disabled="!libraryReady"
@@ -766,8 +776,12 @@
       :is-open="showBulkEditModal"
       :selected-count="selectedCount"
       :selected-ids="selectedIdsForView"
+      :selected-ids-ordered="orderedSelectedIds"
+      :initial-series-mode="bulkEditSeriesMode"
+      :initial-match-name="bulkEditMatchName"
       @close="closeBulkEdit"
       @saved="handleBulkEditSaved"
+      @organize="organizeAfterBulkEdit"
     />
 
     <RenamePreviewModal
@@ -918,6 +932,7 @@ import type {
   AuthorCatalogResponse,
   AuthorLookupResponse,
   AudibleBookMetadata,
+  BulkSeriesUpdateMode,
   MonitoredAuthor,
   MonitoredSeries,
   RelatedAuthorItem,
@@ -1659,7 +1674,15 @@ const toggleItemDetails = () => {
   showItemDetails.value = !showItemDetails.value
 }
 
+const orderedSelectedIds = computed(() =>
+  audiobooks.value
+    .filter((book) => book.inLibrary && libraryStore.isSelected(book.id))
+    .map((book) => book.id),
+)
+
 const showBulkEditModal = ref(false)
+const bulkEditSeriesMode = ref<'none' | BulkSeriesUpdateMode>('none')
+const bulkEditMatchName = ref('')
 const showOrganizeModal = ref(false)
 const organizeAudiobookIds = ref<number[]>([])
 const deleting = ref(false)
@@ -1671,6 +1694,23 @@ const deleteCapabilities = ref<AudiobookDeleteCapabilities | null>(null)
 const lastClickedIndex = ref<number | null>(null)
 
 function showBulkEdit() {
+  bulkEditSeriesMode.value = 'none'
+  bulkEditMatchName.value = ''
+  showBulkEditModal.value = true
+}
+
+/**
+ * One-click merge for duplicate series tiles caused by spelling variants: select every library
+ * book on this page and open the bulk editor pre-set to rename this page's series.
+ */
+function moveAllToSeries() {
+  for (const book of audiobooks.value) {
+    if (book.inLibrary && book.id > 0 && !libraryStore.isSelected(book.id)) {
+      libraryStore.toggleSelection(book.id)
+    }
+  }
+  bulkEditSeriesMode.value = 'renameMembership'
+  bulkEditMatchName.value = name.value
   showBulkEditModal.value = true
 }
 
@@ -1680,6 +1720,14 @@ function closeBulkEdit() {
 
 function showOrganize() {
   organizeAudiobookIds.value = Array.from(selectedIdsForView.value)
+  showOrganizeModal.value = true
+}
+
+// Offered after a bulk series change: show the rename preview so the user sees the folder moves
+// before anything happens on disk.
+function organizeAfterBulkEdit(ids: number[]) {
+  showBulkEditModal.value = false
+  organizeAudiobookIds.value = ids
   showOrganizeModal.value = true
 }
 
@@ -1732,8 +1780,7 @@ async function loadAuthorCatalog(refresh = false): Promise<AuthorCatalogResponse
     } else {
       authorCatalog.value = previousCatalog
     }
-    authorCatalogError.value =
-      getApiDisplayMessage(err, 'Failed to load the full author catalog.')
+    authorCatalogError.value = getApiDisplayMessage(err, 'Failed to load the full author catalog.')
     errorTracking.captureException(err as Error, {
       component: 'CollectionView',
       operation: 'loadAuthorCatalog',
@@ -1831,8 +1878,7 @@ async function loadSeriesCatalog(refresh = false): Promise<SeriesCatalogResponse
     } else {
       seriesCatalog.value = previousCatalog
     }
-    seriesCatalogError.value =
-      getApiDisplayMessage(err, 'Failed to load the full series catalog.')
+    seriesCatalogError.value = getApiDisplayMessage(err, 'Failed to load the full series catalog.')
     errorTracking.captureException(err as Error, {
       component: 'CollectionView',
       operation: 'loadSeriesCatalog',
@@ -2216,7 +2262,7 @@ async function saveMonitoringQualityProfile() {
     }
     const message =
       getApiValidationError(error)?.message ??
-      (getApiDisplayMessage(error, 'Failed to update the quality profile.'))
+      getApiDisplayMessage(error, 'Failed to update the quality profile.')
     toast.error('Quality profile could not be saved', message)
   } finally {
     busy.value = false

@@ -170,7 +170,57 @@ internal sealed partial class AudiobookScanService
             return audiobook.BasePath;
         }
 
+        if (!string.Equals(planned, discovery.SelectedStableIdentifierBoundary, StringComparison.Ordinal)
+            && !PlannedBaseHoldsAttributedFilesDirectly(planned, discovery.AttributedFiles, semantics))
+        {
+            // With no recorded folder to compare against, the only safe placements are the folder
+            // carrying the book's own identifier and the folder its files live in (or whose disc
+            // subfolders they live in). Any other ancestor spans folders of other books.
+            diagnostics.Add(new AudiobookScanDiagnostic(
+                "BasePathAncestorRejected",
+                planned,
+                "An audiobook with no recorded folder cannot adopt an ancestor of its attributed files."));
+            return audiobook.BasePath;
+        }
+
         return planned;
+    }
+
+    /// <summary>
+    /// True when every attributed file sits directly in the planned base, or in a disc subfolder of
+    /// it. False as soon as one file sits deeper, which means the planned base is an ancestor
+    /// spanning folders that belong to other books.
+    /// </summary>
+    private static bool PlannedBaseHoldsAttributedFilesDirectly(
+        string planned,
+        IEnumerable<string> attributedFiles,
+        FileSystemPathSemantics semantics)
+    {
+        foreach (var file in attributedFiles)
+        {
+            var directory = Path.GetDirectoryName(file);
+            if (string.IsNullOrWhiteSpace(directory))
+            {
+                return false;
+            }
+
+            if (FileSystemPathIdentity.AreEquivalent(directory, planned, semantics))
+            {
+                continue;
+            }
+
+            var parent = Path.GetDirectoryName(directory);
+            if (!string.IsNullOrWhiteSpace(parent)
+                && FileSystemPathIdentity.AreEquivalent(parent, planned, semantics)
+                && DiscFolderRules.IsDiscDirectory(Path.GetFileName(directory) ?? string.Empty))
+            {
+                continue;
+            }
+
+            return false;
+        }
+
+        return true;
     }
 
     private static bool TryResolveStoredFilePath(

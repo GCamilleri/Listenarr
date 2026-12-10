@@ -1,0 +1,249 @@
+<?xml version="1.0"?>
+<doc>
+    <assembly>
+        <name>Listenarr.Tests</name>
+    </assembly>
+    <members>
+        <member name="M:Listenarr.Tests.Builders.QualityProfileBuilder.WithStructuredDefaults">
+            <summary>
+            Adds a structured AAC + MP3 bitrate ladder plus a FLAC lossless rung, mirroring the
+            frontend's default codec/bitrate ordering (lower priority number = higher quality).
+            </summary>
+        </member>
+        <member name="T:Listenarr.Tests.Builders.ServiceCollectionBuilder">
+            <summary>
+            Mock the following by default:
+            - IDownloadItemService
+            </summary>
+        </member>
+        <member name="T:Listenarr.Tests.Common.AudibleCatalogFixture">
+            <summary>
+            Loads the Audible catalogue payloads captured under tests/Data/Audible and runs them
+            through the production mapper, so the tests exercise the real response shape rather than a
+            hand-written approximation of it.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Tests.Common.DelegatingHandlerMock">
+            <summary>
+            Simple delegating handler useful in tests to return canned HttpResponseMessage objects.
+            Used across multiple test files.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Tests.Common.MockUtils.GetCannedResponse(System.String,System.String)">
+            <summary>
+            Returns a 200 HTTP reply with the given content
+            </summary>
+            <param name="content">Content to use as a response body</param>
+            <param name="mediaType">Content media type for the response body</param>
+            <returns>HttpResponseMessage with status 200 and body</returns>
+        </member>
+        <member name="M:Listenarr.Tests.Common.MockUtils.PutPathInResponse(System.String,System.String,System.String)">
+            <summary>
+            Allows to replace a given tag with a path that has been processed to be portable
+            </summary>
+            <param name="response"></param>
+            <param name="pattern"></param>
+            <param name="path">Supports path gotten through FileUtils.GetAbsolutePath for example</param>
+            <returns></returns>
+        </member>
+        <member name="T:Listenarr.Tests.Common.PosixShellScriptFactAttribute">
+            <summary>
+            For tests whose fixture is a fake executable. The only stand-in a test can author at run time
+            is a shell script with a shebang, which Windows cannot start: CreateProcess rejects both a
+            .sh and a .cmd without a shell, and the probe under test redirects stderr so it cannot use one.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Tests.Common.RegexDelegatingHandlerMock">
+            <summary>
+            Extends DelegatingHandlerMock to route requests to specific handlers based on URI Regex patterns.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Tests.Common.RegexDelegatingHandlerMock.AddRoute(System.String,System.Func{System.Net.Http.HttpRequestMessage,System.Threading.CancellationToken,System.Threading.Tasks.Task{System.Net.Http.HttpResponseMessage}},System.Net.Http.HttpMethod)">
+            <summary>
+            Registers a regex pattern and the handler to execute if the URI matches
+            </summary>
+        </member>
+        <member name="M:Listenarr.Tests.Common.TestUtils.ResolveApiBasePath(System.IServiceProvider)">
+            <summary>
+            Resolves the versioned API base path (e.g. "/api/v1") from the test server's service provider.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Tests.Common.TestUtils.CancelJobRetryWait(Listenarr.Application.Downloads.Contracts.Repositories.IDownloadProcessingJobRepository,Listenarr.Domain.Downloads.DownloadProcessingJob)">
+            <summary>
+            Remove the waiting timer on a job
+            </summary>
+            <param name="downloadProcessingJobRepository"></param>
+            <param name="job"></param>
+        </member>
+        <member name="M:Listenarr.Tests.Common.TestUtils.GetDataPath(System.String,System.String)">
+            <summary>
+            Gives the equivalent directory where the data files are stored
+            Note: This will fail if you have another <see cref="F:Listenarr.Tests.Common.TestUtils.featureDirectory"/> directory in the caller path
+            </summary>
+            <param name="filename"></param>
+            <param name="callerPath"></param>
+            <returns></returns>
+            <exception cref="T:System.InvalidOperationException">In case the path does not contain one and only one <see cref="F:Listenarr.Tests.Common.TestUtils.featureDirectory"/> directory</exception>
+        </member>
+        <member name="T:Listenarr.Tests.Features.Api.Services.FileNamingService_PathLengthTests">
+            <summary>
+            Tests for FileNamingService Windows path length enforcement (MAX_PATH / per-component limits)
+            </summary>
+        </member>
+        <member name="T:Listenarr.Tests.Features.Api.Services.FileNamingService_PatternSelectionTests">
+            <summary>
+            Tests for FileNamingService automatic pattern selection (single vs multi-file)
+            </summary>
+        </member>
+        <member name="T:Listenarr.Tests.Features.Api.Services.Import_PatternIntegrationTests">
+            <summary>
+            Integration tests verifying FileNamingService generates correct paths for realistic import workflows
+            Tests that the service integrates properly with configuration and produces expected file structures
+            </summary>
+        </member>
+        <member name="T:Listenarr.Tests.Features.Api.Services.Search.Providers.IndexersNewznabAuthTests">
+            <summary>
+            Tests for Newznab/Torznab authentication validation including XML error parsing
+            </summary>
+        </member>
+        <member name="T:Listenarr.Tests.Features.Application.Common.Naming.UnifiedNamingPathTests">
+            <summary>
+            Rename, manual import, library add, library preview and download import each used to
+            build their own naming variables. The same book and the same pattern produced five
+            different folders, so every import planted a path the next organize run moved. These
+            tests drive all five real code paths and require one answer.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Tests.Features.Application.Downloads.Import.DownloadValidationPipelineTests">
+            <summary>
+            Tests for DownloadValidationPipeline - Stage 6 three-phase validation
+            </summary>
+        </member>
+        <member name="T:Listenarr.Tests.Features.Application.Downloads.Processing.DownloadHashRetrievalServiceTests">
+            <summary>
+            Tests for DownloadHashRetrievalService - Stage 4 exponential backoff retry logic
+            </summary>
+        </member>
+        <member name="T:Listenarr.Tests.Features.Application.Downloads.Processing.DownloadStateMachineTests">
+            <summary>
+            Tests for DownloadStateMachine - Stage 5 state transition validation
+            </summary>
+        </member>
+        <member name="T:Listenarr.Tests.Features.Domain.Downloads.DownloadClientItemTests">
+            <summary>
+            Tests for the DownloadClientItem model
+            Stage 1: Verify standardized model works correctly
+            </summary>
+        </member>
+        <member name="T:Listenarr.Tests.Features.Infrastructure.ActivityHistory.Persistence.DownloadHistoryRepositoryTests">
+            <summary>
+            Tests for DownloadHistoryRepository - Stage 3 event-sourced tracking
+            </summary>
+        </member>
+        <member name="T:Listenarr.Tests.Features.Infrastructure.DownloadClients.Qbittorrent.QbittorrentCategoryFilteringTests">
+            <summary>
+            Tests for qBittorrent category filtering functionality
+            Verifies that the adapter correctly applies category filters to API calls
+            </summary>
+        </member>
+        <member name="M:Listenarr.Tests.Features.Infrastructure.DownloadClients.Sabnzbd.SabnzbdAdapterTests.PollSABnzbd_SetsDownloadPath_FromHistoryStorage_WhenPathWasEmpty">
+            <summary>
+            Regression test for https://github.com/Listenarrs/Listenarr/issues/631
+            SABnzbd downloads were getting "Import Blocked" with "has no path set" because
+            FetchDownloadsAsync marked downloads as Completed but never set DownloadPath
+            from the SABnzbd history storage field.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Tests.Features.Infrastructure.FileSystem.PinnedDirectoryCreationHardLinkPublicationTests">
+            <summary>
+            Covers the publication fallback used when a filesystem does not implement renameat2's
+            RENAME_NOREPLACE flag.
+            </summary>
+            <remarks>
+            rename(2) lists RENAME_NOREPLACE support for ext2/ext4, btrfs, tmpfs, cifs, xfs, minix,
+            reiserfs, jfs, vfat and bpf only; anything else answers EINVAL. FUSE mounts such as mergerfs,
+            rclone and unRAID user shares sit outside that set, and before this fallback existed every
+            file publication on that storage failed with errno 22. That broke organize, and it also left
+            startup rename recovery unable to finish, which disables filesystem mutation for the whole
+            process. The EINVAL trigger is kernel behaviour, so these tests exercise the fallback
+            mechanism itself rather than trying to manufacture an unsupported filesystem.
+            </remarks>
+        </member>
+        <member name="T:Listenarr.Tests.Features.Infrastructure.Persistence.SqliteMigrationSchemaTests">
+            <summary>
+            Exercises the real SQLite migration pipeline. These tests intentionally
+            validate final migration contracts rather than intermediate PR-only schema.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Tests.Mocks.DownloadClientGatewayMock">
+            <summary>
+            Lightweight test implementation of IDownloadClientGateway used by unit tests.
+            It attempts to use a provided HttpClient/IHttpClientFactory to handle simple SABnzbd
+            queue/history requests so tests that register a DelegatingHandlerMock will work.
+            For other operations it returns conservative defaults.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Tests.Mocks.MetadataServiceMock">
+            <summary>
+            Flexible metadata mock that associate hardcoded metadata with given regex
+            </summary>
+        </member>
+        <member name="M:Listenarr.Tests.Mocks.MetadataServiceMock.AddMetadata(System.String,Listenarr.Domain.Audiobooks.AudioMetadata)">
+            <summary>
+            Adds a metadata that should be returned when the filepath match the given regex
+            Warning: This does not make sure that the regex are mutualy exclusive
+            </summary>
+            <param name="regex"></param>
+            <param name="metadata"></param>
+        </member>
+        <member name="T:Listenarr.Tests.Mocks.StartupConfigServiceMock">
+            <summary>
+            Simple IStartupConfigService stub for integration tests.
+            </summary>
+        </member>
+        <member name="M:Microsoft.AspNetCore.OpenApi.Generated.DocumentationCommentIdHelper.CreateDocumentationId(System.Type)">
+            <summary>
+            Generates a documentation comment ID for a type.
+            Example: T:Namespace.Outer+Inner`1 becomes T:Namespace.Outer.Inner`1
+            </summary>
+        </member>
+        <member name="M:Microsoft.AspNetCore.OpenApi.Generated.DocumentationCommentIdHelper.CreateDocumentationId(System.Reflection.PropertyInfo)">
+            <summary>
+            Generates a documentation comment ID for a property.
+            Example: P:Namespace.ContainingType.PropertyName or for an indexer P:Namespace.ContainingType.Item(System.Int32)
+            </summary>
+        </member>
+        <member name="M:Microsoft.AspNetCore.OpenApi.Generated.DocumentationCommentIdHelper.CreateDocumentationId(System.Type,System.String)">
+            <summary>
+            Generates a documentation comment ID for a property given its container type and property name.
+            Example: P:Namespace.ContainingType.PropertyName
+            </summary>
+        </member>
+        <member name="M:Microsoft.AspNetCore.OpenApi.Generated.DocumentationCommentIdHelper.CreateDocumentationId(System.Reflection.MethodInfo)">
+            <summary>
+            Generates a documentation comment ID for a method (or constructor).
+            For example:
+              M:Namespace.ContainingType.MethodName(ParamType1,ParamType2)~ReturnType
+              M:Namespace.ContainingType.#ctor(ParamType)
+            </summary>
+        </member>
+        <member name="M:Microsoft.AspNetCore.OpenApi.Generated.DocumentationCommentIdHelper.GetTypeDocId(System.Type,System.Boolean,System.Boolean)">
+            <summary>
+            Generates a documentation ID string for a type.
+            This method handles nested types (replacing '+' with '.'),
+            generic types, arrays, pointers, by-ref types, and generic parameters.
+            The <paramref name="includeGenericArguments"/> flag controls whether
+            constructed generic type arguments are emitted, while <paramref name="omitGenericArity"/>
+            controls whether the generic arity marker (e.g. "`1") is appended.
+            </summary>
+        </member>
+        <member name="M:Microsoft.AspNetCore.OpenApi.Generated.DocumentationCommentIdHelper.NormalizeDocId(System.String)">
+            <summary>
+            Normalizes a documentation comment ID to match the compiler-style format.
+            Strips the return type suffix for ordinary methods but retains it for conversion operators.
+            </summary>
+            <param name="docId">The documentation comment ID to normalize.</param>
+            <returns>The normalized documentation comment ID.</returns>
+        </member>
+    </members>
+</doc>

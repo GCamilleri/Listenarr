@@ -1,0 +1,1346 @@
+<?xml version="1.0"?>
+<doc>
+    <assembly>
+        <name>Listenarr.Api</name>
+    </assembly>
+    <members>
+        <member name="T:Listenarr.Api.Attributes.RequireAdministratorSessionAttribute">
+            <summary>
+            Requires the caller to hold an active administrator session (not an API key) when
+            authentication is enabled. Used to protect endpoints that must only be accessible
+            via interactive login — for example, account management and API key CRUD operations.
+            When authentication is disabled, all requests are allowed.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Attributes.RequireAdministratorSessionAttribute.#ctor">
+            <summary>Initialises a new instance of <see cref="T:Listenarr.Api.Attributes.RequireAdministratorSessionAttribute"/>.</summary>
+        </member>
+        <member name="T:Listenarr.Api.Attributes.RequireAdministratorSessionFilter">
+            <summary>Action filter that backs <see cref="T:Listenarr.Api.Attributes.RequireAdministratorSessionAttribute"/>.</summary>
+        </member>
+        <member name="T:Listenarr.Api.Attributes.RequireAdminOrApiKeyAttribute">
+            <summary>
+            Requires the caller to be an authenticated administrator or API-key principal when
+            authentication is enabled. Requests to endpoints decorated with <see cref="T:Microsoft.AspNetCore.Authorization.AllowAnonymousAttribute"/>
+            are always passed through. When authentication is disabled, all requests are allowed.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Attributes.RequireAdminOrApiKeyAttribute.#ctor">
+            <summary>Initialises a new instance of <see cref="T:Listenarr.Api.Attributes.RequireAdminOrApiKeyAttribute"/>.</summary>
+        </member>
+        <member name="T:Listenarr.Api.Attributes.RequireAdminOrApiKeyFilter">
+            <summary>Action filter that backs <see cref="T:Listenarr.Api.Attributes.RequireAdminOrApiKeyAttribute"/>.</summary>
+        </member>
+        <member name="T:Listenarr.Api.Attributes.RequireApiKeyAttribute">
+            <summary>
+            Requires the caller to present a valid API key when authentication is enabled.
+            When authentication is disabled, all requests are allowed through.
+            Use this attribute on machine-to-machine endpoints that do not require an interactive session.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Attributes.RequireApiKeyAttribute.#ctor">
+            <summary>Initialises a new instance of <see cref="T:Listenarr.Api.Attributes.RequireApiKeyAttribute"/>.</summary>
+        </member>
+        <member name="T:Listenarr.Api.Attributes.RequireApiKeyFilter">
+            <summary>Action filter that backs <see cref="T:Listenarr.Api.Attributes.RequireApiKeyAttribute"/>.</summary>
+        </member>
+        <member name="T:Listenarr.Api.Attributes.RequireApiKeyManagementAccessAttribute">
+            <summary>
+            Controls access to API key management endpoints.
+            When authentication is enabled, requires an authenticated administrator session (not an API key).
+            When authentication is disabled, restricts access to local or private-network callers only.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Attributes.RequireApiKeyManagementAccessAttribute.#ctor">
+            <summary>Initialises a new instance of <see cref="T:Listenarr.Api.Attributes.RequireApiKeyManagementAccessAttribute"/>.</summary>
+        </member>
+        <member name="T:Listenarr.Api.Attributes.RequireApiKeyManagementAccessFilter">
+            <summary>Action filter that backs <see cref="T:Listenarr.Api.Attributes.RequireApiKeyManagementAccessAttribute"/>.</summary>
+        </member>
+        <member name="T:Listenarr.Api.Dtos.SimpleSearchResultDto">
+            <summary>
+            Simplified search result DTO for advanced searches (metadata-focused, without torrent/NZB fields)
+            Reduces payload size by excluding indexer-specific properties
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.ActivityHistory.HistoryController.GetAll(System.Int32,System.Int32,System.String,System.String,System.String,System.Nullable{Listenarr.Domain.ActivityHistory.HistoryOutcome},System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.Nullable{System.Int32},System.String,System.String,System.String)">
+            <summary>
+            Get all history entries, ordered by most recent first.
+            </summary>
+            <param name="limit">Maximum number of entries to return.</param>
+            <param name="offset">Number of entries to skip for pagination.</param>
+            <param name="sortBy">Sortable field: timestamp, eventType, outcome, or source.</param>
+            <param name="sortDirection">Sort direction: asc or desc.</param>
+            <param name="eventType">Optional event-type filter.</param>
+            <param name="outcome">Optional outcome filter.</param>
+            <param name="from">Optional inclusive UTC start date.</param>
+            <param name="to">Optional inclusive UTC end date.</param>
+            <param name="audiobookId">Optional audiobook filter.</param>
+            <param name="downloadId">Optional download filter.</param>
+            <param name="downloadClientId">Optional download-client filter.</param>
+            <param name="correlationId">Optional workflow-correlation filter.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.ActivityHistory.HistoryController.GetDetails(System.Int32)">
+            <summary>
+            Get one history event and every attempt in the same workflow.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.ActivityHistory.HistoryController.GetByAudiobookId(System.Int32)">
+            <summary>
+            Get history entries for a specific audiobook.
+            </summary>
+            <param name="audiobookId">Audiobook ID to filter by.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.ActivityHistory.HistoryController.GetByEventType(System.String,System.Nullable{System.Int32})">
+            <summary>
+            Get history entries filtered by event type (e.g., "Downloaded", "Imported", "Deleted").
+            </summary>
+            <param name="eventType">Event type string to filter by.</param>
+            <param name="limit">Maximum number of entries to return.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.ActivityHistory.HistoryController.GetBySource(System.String,System.Nullable{System.Int32})">
+            <summary>
+            Get history entries filtered by source (e.g., indexer name).
+            </summary>
+            <param name="source">Source string to filter by.</param>
+            <param name="limit">Maximum number of entries to return.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.ActivityHistory.HistoryController.GetRecent(System.Int32)">
+            <summary>
+            Get the most recent history entries.
+            </summary>
+            <param name="limit">Number of recent entries to return (default 50).</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.ActivityHistory.HistoryController.Delete(System.Int32)">
+            <summary>
+            Delete a single history entry.
+            </summary>
+            <param name="id">History entry ID.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.ActivityHistory.HistoryController.ClearAll">
+            <summary>
+            Delete all history entries.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.ActivityHistory.HistoryController.CleanupOld(System.Nullable{System.Int32})">
+            <summary>
+            Delete history entries older than a specified number of days.
+            </summary>
+            <param name="days">Optional age threshold. When omitted, the configured retention is used; zero means unlimited.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Configuration.ApiKeyController.GetApiKey">
+            <summary>
+            Get the current server API key.
+            </summary>
+            <returns>The configured API key.</returns>
+        </member>
+        <member name="M:Listenarr.Api.Features.Configuration.ApiKeyController.RegenerateApiKey">
+            <summary>
+            Regenerate the API key.
+            </summary>
+            <returns>The newly generated API key.</returns>
+        </member>
+        <member name="M:Listenarr.Api.Features.Configuration.ApiKeyController.GenerateInitialApiKey">
+            <summary>
+            Generate an API key during initial setup. Only available from localhost when no users or API key exist.
+            </summary>
+            <returns>The newly generated API key.</returns>
+            <response code="200">API key generated successfully.</response>
+            <response code="403">Request is not from localhost.</response>
+            <response code="409">Users or an API key already exist.</response>
+        </member>
+        <member name="M:Listenarr.Api.Features.Configuration.ApiSourcesController.GetApiConfigurations">
+            <summary>
+            Get all API configurations.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Configuration.ApiSourcesController.GetApiConfiguration(System.String)">
+            <summary>
+            Get a specific API configuration by ID.
+            </summary>
+            <param name="id">API configuration ID</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Configuration.ApiSourcesController.SaveApiConfiguration(Listenarr.Domain.Configuration.ApiConfiguration)">
+            <summary>
+            Save an API configuration.
+            </summary>
+            <param name="config">API configuration to save</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Configuration.ApiSourcesController.DeleteApiConfiguration(System.String)">
+            <summary>
+            Delete an API configuration by ID.
+            </summary>
+            <param name="id">API configuration ID</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Configuration.SettingsController.GetApplicationSettings">
+            <summary>
+            Get the current application settings (output paths, naming patterns, webhook URLs, etc.).
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Configuration.SettingsController.SaveApplicationSettings(Listenarr.Domain.Configuration.ApplicationSettings)">
+            <summary>
+            Save application settings. Broadcasts the update to all connected realtime clients.
+            </summary>
+            <param name="settings">Updated application settings.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Configuration.SettingsController.GetProwlarrImportSettings">
+            <summary>
+            Get the saved Prowlarr import connection metadata used by the Indexers tab.
+            The API key itself is never returned; callers only receive whether a saved key exists.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Configuration.StartupConfigurationController.GetBootstrapConfig">
+            <summary>
+            Get the public bootstrap configuration used by the SPA.
+            </summary>
+            <returns>Safe startup fields needed before authentication, such as auth mode and API version.</returns>
+        </member>
+        <member name="M:Listenarr.Api.Features.Configuration.StartupConfigurationController.GetStartupConfig">
+            <summary>
+            Get the full Listenarr startup configuration (API key, authentication, etc).
+            </summary>
+            <returns>StartupConfig object</returns>
+        </member>
+        <member name="M:Listenarr.Api.Features.Configuration.StartupConfigurationController.SaveStartupConfig(Listenarr.Domain.Configuration.StartupConfig)">
+            <summary>
+            Save the Listenarr startup configuration (API key, authentication, etc).
+            </summary>
+            <param name="config">StartupConfig object to save</param>
+            <returns>The saved StartupConfig</returns>
+        </member>
+        <member name="M:Listenarr.Api.Features.DownloadClients.DownloadClientController.GetDownloadClientConfigurations">
+            <summary>
+            Get all download client configurations.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.DownloadClients.DownloadClientController.GetDownloadClientConfiguration(System.String)">
+            <summary>
+            Get a specific download client configuration by ID.
+            </summary>
+            <param name="id">Download client configuration ID</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.DownloadClients.DownloadClientController.SaveDownloadClientConfiguration(Listenarr.Domain.Downloads.DownloadClientConfiguration)">
+            <summary>
+            Save or update a download client configuration. Preserves existing credentials when incoming values are blank.
+            </summary>
+            <param name="config">Download client configuration to save.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.DownloadClients.DownloadClientController.DeleteDownloadClientConfiguration(System.String)">
+            <summary>
+            Delete a download client configuration by ID.
+            </summary>
+            <param name="id">Download client configuration ID.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.DownloadClients.DownloadClientController.TestDownloadClientConfiguration(Listenarr.Domain.Downloads.DownloadClientConfiguration)">
+            <summary>
+            Test connectivity to a download client. Send the full configuration so credentials can be included in the test.
+            </summary>
+            <param name="config">Download client configuration to test.</param>
+            <returns>Success flag, message, and the (optionally redacted) client configuration.</returns>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.DownloadController.SearchAndDownload(Listenarr.Api.Features.Downloads.SearchAndDownloadRequest)">
+            <summary>
+            Search all enabled indexers for an audiobook and automatically send the best match to a download client.
+            </summary>
+            <param name="request">Request containing the audiobook ID to search for.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.DownloadController.SendToDownloadClient(Listenarr.Api.Features.Downloads.SendDownloadRequest)">
+            <summary>
+            Send a specific search result to a download client (torrent or NZB).
+            </summary>
+            <param name="request">The search result to download, optional download client ID, and optional audiobook ID to associate.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.DownloadController.GetQueue">
+            <summary>
+            Get the current download queue from all enabled download clients.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.DownloadController.GetCachedTorrent(System.String)">
+            <summary>
+            Retrieve cached torrent file bytes for a download, if available.
+            </summary>
+            <param name="downloadId">Download ID.</param>
+            <returns>The torrent file as a binary download.</returns>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.DownloadController.GetCachedAnnounces(System.String)">
+            <summary>
+            Retrieve cached tracker announce URLs for a download.
+            </summary>
+            <param name="downloadId">Download ID.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.DownloadController.RemoveFromQueue(System.String,System.String,System.Boolean)">
+            <summary>
+            Remove a download from the queue and optionally from the download client.
+            </summary>
+            <param name="downloadId">Download ID to remove.</param>
+            <param name="downloadClientId">Optional download client ID to target.</param>
+            <param name="force">When true, remove the database record even if the download client removal fails.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.DownloadController.ReprocessDownload(System.String)">
+            <summary>
+            Re-queue a completed download for reprocessing (file import).
+            </summary>
+            <param name="downloadId">Download ID to reprocess.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.DownloadController.ReprocessDownloads(Listenarr.Api.Features.Downloads.ReprocessRequest)">
+            <summary>
+            Bulk re-queue multiple completed downloads for reprocessing.
+            </summary>
+            <param name="request">List of download IDs to reprocess.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.DownloadController.ReprocessAllDownloads(Listenarr.Api.Features.Downloads.ReprocessAllRequest)">
+            <summary>
+            Re-queue all completed downloads matching the specified criteria for reprocessing.
+            </summary>
+            <param name="request">Optional filters: include already-processed downloads and maximum age.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.DownloadController.GetProcessingStats">
+            <summary>
+            Get download processing queue statistics (pending, in-progress, completed counts).
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.DownloadController.GetProcessingActivity(System.Int32)">
+            <summary>
+            Get recent download processing activity.
+            </summary>
+            <param name="count">Maximum number of activity entries to return (default 50).</param>
+        </member>
+        <member name="P:Listenarr.Api.Features.Downloads.ReprocessAllRequest.IncludeProcessed">
+            <summary>
+            Include downloads that have already been processed
+            </summary>
+        </member>
+        <member name="P:Listenarr.Api.Features.Downloads.ReprocessAllRequest.MaxAge">
+            <summary>
+            Maximum age of downloads to include (default: 30 days)
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.DownloadsController.GetCachedTorrent(System.String)">
+            <summary>
+            Retrieve cached torrent bytes (if cached) for a given download id (synchronous for tests)
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.DownloadsController.GetCachedAnnounces(System.String)">
+            <summary>
+            Retrieve cached announce URLs (sync for tests)
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.DownloadsController.GetDownloads(System.String)">
+            <summary>
+            List all download records, optionally filtered by status.
+            </summary>
+            <param name="status">Optional status filter (e.g., Queued, Downloading, Completed, Failed).</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.DownloadsController.GetDownload(System.String)">
+            <summary>
+            Get a specific download record by ID.
+            </summary>
+            <param name="id">Download record ID.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.DownloadsController.RetryBlockedImport(System.String)">
+            <summary>
+            Retry importing a download that was blocked due to import issues. Resets status to ImportPending.
+            </summary>
+            <param name="id">Download record ID.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.DownloadsController.GetActiveDownloads">
+            <summary>
+            Get all active downloads (Queued, Downloading, Processing, or ImportPending status).
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.DownloadsController.DeleteDownload(System.String)">
+            <summary>
+            Delete a download record from the database. This does not cancel an active download in the client.
+            </summary>
+            <param name="id">Download record ID.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.DownloadsController.ClearCompletedDownloads">
+            <summary>
+            Delete all download records with Completed status.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.DownloadsController.ClearFailedDownloads">
+            <summary>
+            Delete all download records with Failed or ImportBlocked status.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.DownloadsController.EnhanceDownloadsWithClientNames(System.Collections.Generic.List{Listenarr.Domain.Downloads.Download})">
+            <summary>
+            Enhance downloads with resolved client names
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.ManualImportController.EnqueueFocusedScansAsync(System.Collections.Generic.IEnumerable{Listenarr.Api.Dtos.ManualImport.ManualImportResultDto},System.Threading.CancellationToken)">
+            <summary>
+            Order a scan for each audiobook impacted by the importation and update audiobook base path.
+            </summary>
+            <param name="results">List of imported files.</param>
+            <param name="cancellationToken">Request cancellation token.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.ManualImportController.Preview(System.String)">
+            <summary>
+            Preview the files available for manual import from a directory.
+            </summary>
+            <param name="path">Absolute path to the directory to scan.</param>
+            <returns>List of files with relative paths, sizes, and tentative metadata.</returns>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.ManualImportController.Start(Listenarr.Api.Dtos.ManualImport.ManualImportRequestDto,System.Threading.CancellationToken)">
+            <summary>
+            Given a list of items, tries to import them all into the library
+            </summary>
+            <param name="request">Import configuration including source path, mode, import action (do nothing/copy/move/...), and selected file items.</param>
+            <param name="cancellationToken">Request cancellation token.</param>
+            <returns>Summary of imported files with success/failure details per item.</returns>
+        </member>
+        <member name="T:Listenarr.Api.Features.Downloads.RemotePathMappingsController">
+            <summary>
+            API endpoints for managing remote path mappings between download clients and Listenarr.
+            Used to translate file paths when download clients are in different containers/systems.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.RemotePathMappingsController.#ctor(Listenarr.Application.Downloads.Contracts.IRemotePathMappingService,Listenarr.Application.Downloads.Contracts.Repositories.IDownloadClientConfigurationRepository,Microsoft.Extensions.Logging.ILogger{Listenarr.Api.Features.Downloads.RemotePathMappingsController})">
+            <summary>
+            API endpoints for managing remote path mappings between download clients and Listenarr.
+            Used to translate file paths when download clients are in different containers/systems.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.RemotePathMappingsController.GetAll">
+            <summary>
+            Get all remote path mappings.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.RemotePathMappingsController.GetById(System.Int32)">
+            <summary>
+            Get a specific remote path mapping by ID.
+            </summary>
+            <param name="id">Mapping ID.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.RemotePathMappingsController.GetByClientId(System.String)">
+            <summary>
+            Get all remote path mappings for a specific download client.
+            </summary>
+            <param name="downloadClientId">Download client ID.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.RemotePathMappingsController.Create(Listenarr.Domain.Downloads.RemotePathMapping)">
+            <summary>
+            Create a new remote path mapping.
+            </summary>
+            <param name="mapping">Mapping to create with download client ID, remote path, and local path.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.RemotePathMappingsController.Update(System.Int32,Listenarr.Domain.Downloads.RemotePathMapping)">
+            <summary>
+            Update an existing remote path mapping.
+            </summary>
+            <param name="id">Mapping ID.</param>
+            <param name="mapping">Updated mapping data.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.RemotePathMappingsController.Delete(System.Int32)">
+            <summary>
+            Delete a remote path mapping.
+            </summary>
+            <param name="id">Mapping ID.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Downloads.RemotePathMappingsController.TranslatePath(Listenarr.Api.Features.Downloads.RemotePathMappingsController.TranslatePathRequest)">
+            <summary>
+            Translate a remote path to a local path for a specific download client using configured mappings.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Api.Features.Downloads.RemotePathMappingsController.TranslatePathRequest">
+            <summary>
+            Request model for path translation
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Identity.AccountController.Login(Listenarr.Api.Features.Identity.LoginRequest)">
+            <summary>
+            Authenticate a user and establish a browser session cookie.
+            </summary>
+            <param name="req">Login credentials and optional remember-me flag.</param>
+            <returns>Authentication mode on success, or an error message.</returns>
+            <response code="200">Login succeeded. Returns auth type and sets a session cookie when authentication is enabled.</response>
+            <response code="400">Username or password missing.</response>
+            <response code="401">Invalid credentials.</response>
+            <response code="429">Too many failed attempts. Retry after the indicated number of seconds.</response>
+        </member>
+        <member name="M:Listenarr.Api.Features.Identity.AccountController.Logout">
+            <summary>
+            End the current session and invalidate the session token.
+            </summary>
+            <returns>Confirmation message and the configured auth type.</returns>
+            <response code="200">Logout succeeded.</response>
+        </member>
+        <member name="M:Listenarr.Api.Features.Identity.AccountController.Me">
+            <summary>
+            Get the current user's authentication status and identity.
+            </summary>
+            <returns>An object with <c>authenticated</c> flag and the user's display name.</returns>
+        </member>
+        <member name="M:Listenarr.Api.Features.Identity.AccountController.GetAdminUsers">
+            <summary>
+            List all administrator accounts.
+            </summary>
+            <returns>A collection of admin user summaries (id, username, email, creation date).</returns>
+        </member>
+        <member name="T:Listenarr.Api.Features.Identity.LoginRequest">
+            <summary>
+            Request payload used to authenticate a user.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Api.Features.Identity.LoginRequest.Username">
+            <summary>
+            Account username.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Api.Features.Identity.LoginRequest.Password">
+            <summary>
+            Account password.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Api.Features.Identity.LoginRequest.RememberMe">
+            <summary>
+            Whether to issue a long-lived session token.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Identity.AntiforgeryController.GetToken">
+            <summary>
+            Issue a new CSRF antiforgery token for the current session.
+            </summary>
+            <remarks>The token must be sent as a request header on subsequent state-changing requests.</remarks>
+            <returns>An object containing the antiforgery request token.</returns>
+        </member>
+        <member name="M:Listenarr.Api.Features.Images.ImagesController.GetImage(System.String)">
+            <summary>
+            Get a cached cover image by identifier (ASIN, numeric ID, or author name). Optionally download on demand via a URL query parameter.
+            </summary>
+            <param name="identifier">Image identifier (typically an ASIN or database ID).</param>
+            <returns>The image file with appropriate content type and caching headers.</returns>
+        </member>
+        <member name="M:Listenarr.Api.Features.Images.ImagesController.DeleteImage(System.String)">
+            <summary>
+            Delete a cached cover image by identifier.
+            </summary>
+            <param name="identifier">Image identifier to delete.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Indexers.IndexersController.GetAll">
+            <summary>
+            Get all configured indexers.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Indexers.IndexersController.GetById(System.Int32)">
+            <summary>
+            Get an indexer by its database ID.
+            </summary>
+            <param name="id">Indexer ID.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Indexers.IndexersController.Create(Listenarr.Domain.Search.Indexer)">
+            <summary>
+            Create a new indexer.
+            </summary>
+            <param name="indexer">Indexer configuration to create.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Indexers.IndexersController.ImportFromProwlarr(Listenarr.Api.Dtos.ProwlarrImportRequestDto)">
+            <summary>
+            Import indexers from a Prowlarr instance.
+            By default this imports audiobook-related indexers (category 3000/3030),
+            but a configured tag filter overrides that selection.
+            </summary>
+            <param name="request">Prowlarr server URL and API key.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Indexers.IndexersController.Update(System.Int32,Listenarr.Domain.Search.Indexer)">
+            <summary>
+            Update an existing indexer.
+            </summary>
+            <param name="id">Indexer ID.</param>
+            <param name="indexer">Updated indexer configuration.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Indexers.IndexersController.Delete(System.Int32)">
+            <summary>
+            Delete an indexer.
+            </summary>
+            <param name="id">Indexer ID.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Indexers.IndexersController.Test(System.Int32)">
+            <summary>
+            Test an indexer's connection to verify it is reachable and properly configured.
+            </summary>
+            <param name="id">Indexer ID.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Indexers.IndexersController.TestDraft(Listenarr.Domain.Search.Indexer)">
+            <summary>
+            Test an indexer configuration without saving it. Useful for validating settings before creating an indexer.
+            </summary>
+            <param name="indexer">Indexer configuration to test (not persisted).</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Indexers.IndexersController.TestInternetArchive(Listenarr.Domain.Search.Indexer,System.Boolean)">
+            <summary>
+            Test Internet Archive indexer connection
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Indexers.IndexersController.TestMyAnonamouse(Listenarr.Domain.Search.Indexer,System.Boolean)">
+            <summary>
+            Test MyAnonamouse indexer connection
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Indexers.IndexersController.DebugMyAnonamouseSearch(System.Int32,System.Text.Json.JsonElement)">
+            <summary>
+            Debug search against a MyAnonamouse indexer: returns raw response plus parsed results
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Indexers.IndexersController.Toggle(System.Int32)">
+            <summary>
+            Toggle an indexer's enabled/disabled state.
+            </summary>
+            <param name="id">Indexer ID.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Indexers.IndexersController.GetEnabled">
+            <summary>
+            Get only enabled indexers.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Indexers.IndexerUrlNormalizer.NormalizeIndexerUrl(System.String)">
+            <summary>
+            Normalize indexer URL by removing duplicate or trailing '/api' segments and ensuring a scheme.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Api.Features.Library.AudiobookUpdateRequest">
+            <summary>
+            Partial audiobook metadata update contract. Nullable value types distinguish
+            an omitted field from an explicit false, zero, or null-like update sentinel.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.LibraryBulkEditWorkflow.MergePerIdOverrides(System.Collections.Generic.Dictionary{System.String,System.Object},System.Collections.Generic.Dictionary{System.Int32,System.Collections.Generic.Dictionary{System.String,System.Object}},System.Int32,Listenarr.Api.Features.Library.LibraryController.BulkPathChangeMode)">
+            <summary>
+            Layers this audiobook's entry in <c>perIdOverrides</c> over the shared updates, so a
+            single request can carry a per-book series number without one round trip per number.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Api.Features.Library.LibraryBulkEditWorkflow.BulkSeriesUpdate">
+            <summary>
+            The shape of the <c>series</c> key in a bulk update. Values arrive as
+            <see cref="T:System.Text.Json.JsonElement"/> on the wire, so they are deserialised into this record rather
+            than inspected property by property.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Api.Features.Library.LibraryBulkEditWorkflow.SeriesUpdateOutcome">
+            <summary>
+            The result of one series update. <c>Changed</c> is true when the audiobook's memberships
+            actually differ afterwards; a non-null <c>Error</c> means the update was rejected and
+            nothing was written.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.LibraryBulkEditWorkflow.SeriesUpdateOutcome.#ctor(System.Boolean,System.String,System.String)">
+            <summary>
+            The result of one series update. <c>Changed</c> is true when the audiobook's memberships
+            actually differ afterwards; a non-null <c>Error</c> means the update was rejected and
+            nothing was written.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.LibraryBulkEditWorkflow.ApplySeriesUpdate(Listenarr.Domain.Audiobooks.Audiobook,System.Object)">
+            <summary>
+            Applies a <c>series</c> bulk update to <paramref name="audiobook"/>. Metadata only: this
+            never touches the filesystem, so the caller offers the Organize preview afterwards.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.LibraryBulkEditWorkflow.MergeDuplicateSeriesName(System.Collections.Generic.List{Listenarr.Domain.Audiobooks.AudiobookSeriesMembership},Listenarr.Domain.Audiobooks.AudiobookSeriesMembership)">
+            <summary>
+            Renaming a membership onto a name another membership already carries would leave the book
+            in the same series twice, because <c>Normalize</c> only dedupes on name plus number plus
+            ASIN. Fold the pair into one membership: the renamed one keeps its position (that is the
+            number the user is preserving), the other only fills in what the renamed one lacks.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.LibraryController.#ctor(Listenarr.Application.Audiobooks.Contracts.ILibraryListService,Listenarr.Api.Features.Library.LibraryAddWorkflow,Listenarr.Api.Features.Library.LibraryMetadataRescanWorkflow,Listenarr.Api.Features.Library.LibraryScanPathResolver,Listenarr.Api.Features.Library.LibraryScanQueueWorkflow,Listenarr.Api.Features.Library.LibraryManualScanWorkflow,Listenarr.Api.Features.Library.LibraryBulkEditWorkflow,Listenarr.Api.Features.Library.LibraryMoveWorkflow,Listenarr.Api.Features.Library.LibraryDeleteWorkflow,Listenarr.Api.Features.Library.LibraryUpdateWorkflow,Listenarr.Api.Features.Library.LibraryIdentifierWorkflow,Listenarr.Api.Features.Library.LibraryPreviewPathWorkflow,Listenarr.Api.Features.Library.LibraryQueryWorkflow,Listenarr.Api.Features.Library.LibraryRenameWorkflow)">
+            <summary>Initializes the library transport façade.</summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.LibraryController.AddToLibrary(Listenarr.Api.Features.Library.LibraryController.AddToLibraryRequest,System.Threading.CancellationToken)">
+            <summary>
+            Add a new audiobook to the library from search metadata.
+            </summary>
+            <param name="request">Audiobook metadata, monitoring preference, quality profile, and optional auto-search flag.</param>
+            <param name="cancellationToken">Request cancellation token.</param>
+            <returns>The newly created audiobook record.</returns>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.LibraryController.PreviewPath(Listenarr.Api.Features.Library.LibraryController.PreviewPathRequest)">
+            <summary>
+            Preview the destination path that would be computed for an audiobook based on current naming settings.
+            </summary>
+            <param name="request">Audiobook metadata and optional destination root override.</param>
+            <returns>Full path, relative path, and root directory.</returns>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.LibraryController.GetAll">
+            <summary>
+            Get all audiobooks in the library using a slim list payload.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.LibraryController.GetByAsin(System.String)">
+            <summary>
+            Look up an audiobook by its ASIN.
+            </summary>
+            <param name="asin">Amazon Standard Identification Number.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.LibraryController.GetByIsbn(System.String)">
+            <summary>
+            Look up an audiobook by its ISBN.
+            </summary>
+            <param name="isbn">International Standard Book Number.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.LibraryController.GetAudiobook(System.Int32)">
+            <summary>
+            Get a single audiobook by its database ID, including files, external identifiers, and wanted status.
+            </summary>
+            <param name="id">Audiobook ID.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.LibraryController.GetAudiobookIdentifiers(System.Int32)">
+            <summary>
+            Get all external identifiers (ASIN, ISBN, Goodreads ID, etc.) for an audiobook.
+            </summary>
+            <param name="id">Audiobook ID.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.LibraryController.ReplaceAudiobookIdentifiers(System.Int32,Listenarr.Application.Audiobooks.Identifiers.ReplaceAudiobookIdentifiersRequest)">
+            <summary>
+            Replace all external identifiers for an audiobook in a single operation.
+            </summary>
+            <param name="id">Audiobook ID.</param>
+            <param name="request">New set of identifiers. Existing identifiers will be removed and replaced.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.LibraryController.RescanAudiobookMetadata(System.Int32)">
+            <summary>
+            Re-fetch metadata for an audiobook from upstream sources (Audible / Audnexus) and update the local record.
+            </summary>
+            <param name="id">Audiobook ID.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.LibraryController.GetAudiobookFilesDebug(System.Int32)">
+            <summary>
+            [Debug] Return raw AudiobookFile database rows for an audiobook. Restricted to local/admin callers.
+            </summary>
+            <param name="id">Audiobook ID.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.LibraryController.UpdateAudiobook(System.Int32,Listenarr.Api.Features.Library.AudiobookUpdateRequest,System.Threading.CancellationToken)">
+            <summary>
+            Update an existing audiobook's metadata and settings. Supports partial updates; omitted fields are left unchanged.
+            </summary>
+            <param name="id">Audiobook ID.</param>
+            <param name="request">Fields to update.</param>
+            <param name="cancellationToken">Request cancellation token.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.LibraryController.DeleteAudiobook(System.Int32,System.Boolean,System.Boolean,System.Threading.CancellationToken)">
+            <summary>
+            Delete an audiobook from the library, including its cached cover image.
+            </summary>
+            <param name="id">Audiobook ID.</param>
+            <param name="deleteFiles">When true, delete all files within the audiobook folder when it can be done safely; otherwise fall back to tracked audiobook files before removing the library record.</param>
+            <param name="deleteFolder">When true, also delete the audiobook folder when it can be done safely.</param>
+            <param name="cancellationToken">Request cancellation token.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.LibraryController.BulkDeleteAudiobooks(Listenarr.Api.Features.Library.LibraryController.BulkDeleteRequest,System.Threading.CancellationToken)">
+            <summary>
+            Delete multiple audiobooks in a single transaction.
+            </summary>
+            <param name="request">List of audiobook IDs to delete.</param>
+            <param name="cancellationToken">Request cancellation token.</param>
+            <returns>Summary with deleted count, image cleanup count, and any per-item errors.</returns>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.LibraryController.BulkUpdateAudiobooks(Listenarr.Api.Features.Library.LibraryController.BulkUpdateRequest,System.Threading.CancellationToken)">
+            <summary>
+            Bulk-update fields (monitored status, quality profile, root folder) for multiple audiobooks at once.
+            </summary>
+            <param name="request">Audiobook IDs and the fields to update.</param>
+            <param name="cancellationToken">Request cancellation token.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.LibraryController.ScanAudiobookFiles(System.Int32,Listenarr.Api.Features.Library.LibraryController.ScanRequest,System.Threading.CancellationToken)">
+            <summary>
+            Scan the filesystem for files belonging to this audiobook, extract metadata (ffprobe) and persist AudiobookFile records.
+            Optional body: { path: "C:\\some\\folder" } to scan a specific folder instead of the configured output path.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.LibraryController.GetScanJobStatus(System.String)">
+            <summary>
+            Get in-memory scan job status by jobId (debugging/admin helper).
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.LibraryController.EnqueueMove(System.Int32,Listenarr.Api.Features.Library.LibraryController.MoveRequest,System.Threading.CancellationToken)">
+            <summary>
+            Enqueue a background job to move an audiobook's files to a new destination path.
+            </summary>
+            <param name="id">Audiobook ID.</param>
+            <param name="request">Move request with destination path and optional source override.</param>
+            <param name="cancellationToken">Request cancellation token.</param>
+            <returns>Accepted with a job ID that can be polled for progress.</returns>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.LibraryController.GetMoveRecoveryState(System.Int32,System.Threading.CancellationToken)">
+            <summary>
+            Get the durable unresolved move state for an audiobook.
+            </summary>
+            <param name="id">Audiobook ID.</param>
+            <param name="cancellationToken">Request cancellation token.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.LibraryController.GetActiveMoveJobs(System.Threading.CancellationToken)">
+            <summary>
+            Get active file-move background jobs for activity recovery.
+            </summary>
+            <param name="cancellationToken">Request cancellation token.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.LibraryController.GetMoveJobStatus(System.String,System.Threading.CancellationToken)">
+            <summary>
+            Get the current status of a file-move background job.
+            </summary>
+            <param name="jobId">The GUID returned when the move was enqueued.</param>
+            <param name="cancellationToken">Request cancellation token.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.LibraryController.RequeueMoveJob(System.String,System.Threading.CancellationToken)">
+            <summary>
+            Re-enqueue a failed, needs-attention, or already queued move job for safe repair.
+            </summary>
+            <param name="jobId">Original move job GUID.</param>
+            <param name="cancellationToken">Request cancellation token.</param>
+            <returns>Accepted with the new job ID.</returns>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.LibraryController.RequeueScanJob(System.String)">
+            <summary>
+            Re-enqueue a previously failed or completed scan job for retry.
+            </summary>
+            <param name="jobId">Original scan job GUID.</param>
+            <returns>Accepted with the new job ID.</returns>
+        </member>
+        <member name="P:Listenarr.Api.Features.Library.LibraryController.BulkUpdateRequest.PerIdOverrides">
+            <summary>
+            Per-audiobook updates layered over <see cref="P:Listenarr.Api.Features.Library.LibraryController.BulkUpdateRequest.Updates"/>, keyed by audiobook id. Used for
+            per-book series numbers, where every book takes the same update apart from its position.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Api.Features.Library.LibraryController.MoveRequest.SourcePath">
+            <summary>
+            Optional optimistic-concurrency value containing the source path observed by the caller.
+            It must match the audiobook's current BasePath and is never used as a filesystem source override.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.QualityProfileController.GetAll">
+            <summary>
+            Get all quality profiles.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.QualityProfileController.GetById(System.Int32)">
+            <summary>
+            Get a quality profile by ID.
+            </summary>
+            <param name="id">Quality profile ID.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.QualityProfileController.GetDefault">
+            <summary>
+            Get the default quality profile.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.QualityProfileController.Create(Listenarr.Domain.Audiobooks.QualityProfile)">
+            <summary>
+            Create a new quality profile.
+            </summary>
+            <param name="profile">Quality profile to create.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.QualityProfileController.Update(System.Int32,Listenarr.Domain.Audiobooks.QualityProfile)">
+            <summary>
+            Update an existing quality profile.
+            </summary>
+            <param name="id">Quality profile ID.</param>
+            <param name="profile">Updated quality profile data.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.QualityProfileController.Delete(System.Int32)">
+            <summary>
+            Delete a quality profile.
+            </summary>
+            <param name="id">Quality profile ID.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.QualityProfileController.ScoreResults(System.Int32,System.Collections.Generic.List{Listenarr.Domain.Search.SearchResult})">
+            <summary>
+            Score a list of search results against a quality profile's preferred criteria.
+            </summary>
+            <param name="id">Quality profile ID.</param>
+            <param name="searchResults">Search results to score.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.RootFoldersController.GetAll">
+            <summary>
+            List all configured root folders.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.RootFoldersController.Get(System.Int32)">
+            <summary>
+            Get a single root folder by ID.
+            </summary>
+            <param name="id">Root folder ID.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.RootFoldersController.Create(Listenarr.Domain.Audiobooks.RootFolder)">
+            <summary>
+            Create a new root folder.
+            </summary>
+            <param name="request">The root folder to create.</param>
+            <returns>The newly created root folder.</returns>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.RootFoldersController.Update(System.Int32,Listenarr.Domain.Audiobooks.RootFolder,System.Boolean,System.Boolean,System.Threading.CancellationToken)">
+            <summary>
+            Update an existing root folder.
+            </summary>
+            <param name="id">Root folder ID.</param>
+            <param name="request">Updated root folder data.</param>
+            <param name="moveFiles">When true, physically move existing audiobook files to the new path.</param>
+            <param name="deleteEmptySource">When true, delete the old root directory if it is empty after moving files.</param>
+            <param name="cancellationToken">Request cancellation token.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.RootFoldersController.Delete(System.Int32,System.Nullable{System.Int32})">
+            <summary>
+            Delete a root folder.
+            </summary>
+            <param name="id">Root folder ID to delete.</param>
+            <param name="reassignTo">Optional ID of another root folder to reassign audiobooks to before deleting.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.RootFoldersController.ScanUnmatched(System.Int32)">
+            <summary>
+            Enqueues a background scan of a root folder to find audio files not in the library.
+            Returns a jobId; subscribe to the realtime "UnmatchedScanComplete" event for completion notification.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.RootFoldersController.GetUnmatchedResults(System.Guid)">
+            <summary>
+            Returns the status and results of a previously enqueued unmatched scan job.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Library.RootFoldersController.GetSavedUnmatched(System.Int32)">
+            <summary>
+            Returns the cached results from the last completed unmatched scan for a root folder.
+            Returns an empty list if no scan has been run yet this session.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Metadata.AdminMetadataController.ReextractFile(System.Int32)">
+            <summary>
+            Re-extract audio metadata (duration, format, bitrate, etc.) for a single audiobook file.
+            </summary>
+            <param name="audiobookFileId">The database ID of the AudiobookFile to re-extract.</param>
+            <returns>Confirmation of the re-extraction result.</returns>
+            <response code="200">Re-extraction completed successfully.</response>
+            <response code="400">Invalid CSRF token or the file has no path.</response>
+            <response code="404">AudiobookFile not found.</response>
+        </member>
+        <member name="M:Listenarr.Api.Features.Metadata.AdminMetadataController.TriggerRescan(System.Int32)">
+            <summary>
+            Trigger a batch metadata rescan for audiobook files that are missing duration, format, or sample rate.
+            </summary>
+            <param name="max">Maximum number of files to process in this batch (default 50).</param>
+            <returns>Summary with the number of files examined and updated.</returns>
+        </member>
+        <member name="M:Listenarr.Api.Features.Metadata.MetadataController.GetMetadata(System.String,System.String,System.Boolean)">
+            <summary>
+            Get audiobook metadata from configured metadata sources by ASIN.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Metadata.MetadataController.GetAudibleMetadata(System.String,System.String,System.Boolean)">
+            <summary>
+            Get audiobook metadata from the Audible-backed catalog provider by ASIN.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Metadata.MetadataController.GetAsinFromIsbn(System.String,System.Threading.CancellationToken)">
+            <summary>
+            Resolve an ASIN from an ISBN value.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Metadata.MetadataController.LookupAuthor(System.String,System.String,System.String)">
+            <summary>
+            Lookup an author by name via Audible, prefer cached portraits, and enrich with biography and similar authors.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Metadata.MetadataController.RefreshAuthor(Listenarr.Api.Features.Metadata.MetadataController.AuthorLookupRefreshRequest)">
+            <summary>
+            Refresh an author lookup by name via Audible, bypassing cached data.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Metadata.MetadataController.GetAuthorBooks(System.String,System.String,System.Int32)">
+            <summary>
+            Fetch the full catalog for an author using Audible's author/books flow.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Metadata.MetadataController.RefreshAuthorBooks(Listenarr.Api.Features.Metadata.MetadataController.CatalogRefreshRequest)">
+            <summary>
+            Refresh the full catalog for an author using Audible's author/books flow.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Metadata.MetadataController.LookupSeries(System.String,System.String,System.String)">
+            <summary>
+            Lookup a series by name via Audible, preferring cached series metadata and images.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Metadata.MetadataController.RefreshSeries(Listenarr.Api.Features.Metadata.MetadataController.SeriesLookupRefreshRequest)">
+            <summary>
+            Refresh a series lookup by name via Audible, bypassing cached data.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Metadata.MetadataController.GetSeriesBooks(System.String,System.String,System.Int32)">
+            <summary>
+            Fetch the full catalog for a series using Audible's series/books flow.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Metadata.MetadataController.RefreshSeriesBooks(Listenarr.Api.Features.Metadata.MetadataController.CatalogRefreshRequest)">
+            <summary>
+            Refresh the full catalog for a series using Audible's series/books flow.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Notifications.NotificationsController.TestNotification">
+            <summary>
+            Send a test notification to the configured webhook URL.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Prowlarr.ProwlarrCompatController.GetSystemStatus">
+            <summary>
+            GET /api/v1/system/status
+            Minimal Prowlarr-compatible system status endpoint.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Prowlarr.ProwlarrCompatController.PostIndexerTest">
+            <summary>
+            POST /api/v1/indexer/test
+            Responds with JSON and includes X-Application-Version header (useful for Prowlarr client checks)
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Prowlarr.ProwlarrCompatController.GetIndexers">
+            <summary>
+            GET /api/v1/indexer
+            Returns the list of configured indexers (Prowlarr expects a JSON array here).
+            Maintained for Prowlarr compatibility: returns persisted indexers from the DB.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Prowlarr.ProwlarrCompatController.GetIndexerById(System.Int32)">
+            <summary>
+            GET /api/v1/indexer/{id}
+            Returns a detailed indexer object for a specific indexer id. Includes a `settings` object for compatibility with consumers expecting nested settings.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Prowlarr.ProwlarrCompatController.GetIndexersInfo">
+            <summary>
+            GET /api/v1/indexer/info
+            Compatibility endpoint that returns metadata about supported implementations and schema endpoint.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Prowlarr.ProwlarrCompatController.GetIndexersList">
+            <summary>
+            GET /api/v1/indexers
+            Returns the list of configured indexers (Prowlarr expects a JSON array here).
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Prowlarr.ProwlarrCompatController.DeleteIndexer(System.Int32)">
+            <summary>
+            DELETE /api/v1/indexer/{id}
+            Removes a persisted indexer by id. Matches standard semantics: id must be > 0 and the endpoint returns an empty JSON object on success.
+            Maintained for Prowlarr compatibility so remote apps can delete indexers.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Prowlarr.ProwlarrCompatController.PutIndexer(System.Int32,System.Text.Json.JsonElement)">
+            <summary>
+            Update an existing indexer by id.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Prowlarr.ProwlarrCompatController.PostIndexers(System.Text.Json.JsonElement)">
+            <summary>
+            POST /api/v1/indexers
+            Accepts an array of indexers from Prowlarr. Expects a JSON array; returns 200 OK if received.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Prowlarr.ProwlarrCompatController.DebugPublishIndexers(System.Nullable{System.Text.Json.JsonElement})">
+            <summary>
+            DEBUG: POST /api/v1/debug/indexers/publish
+            Manually trigger an IndexersUpdated realtime broadcast for testing client connectivity.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Prowlarr.ProwlarrCompatController.GetSettingsRealtimeClients">
+            <summary>
+            DEBUG: GET /api/v1/debug/settings/clients
+            Returns the list and count of currently connected settings realtime clients.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Prowlarr.ProwlarrCompatController.PostIndexer(System.Text.Json.JsonElement)">
+            <summary>
+            POST /api/v1/indexer
+            Accepts a single indexer object (or an array) for compatibility with some clients that POST to the singular route.
+            Delegates to PostIndexers for the actual processing so persistence and realtime broadcasts happen in one place.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Prowlarr.ProwlarrCompatController.GetIndexerSchema">
+            <summary>
+            GET /api/v1/indexer/schema
+            Returns a minimal list of indexer fields / schema entries.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Prowlarr.ProwlarrCompatController.GetIndexersSchema">
+            <summary>
+            GET /api/v1/indexers/schema
+            Backwards-compatible plural route to return the same minimal schema array as /api/v1/indexer/schema.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Api.Features.Prowlarr.ProwlarrCompatController.IndexerSchemaDto.Implementations">
+            <summary>
+            The implementations supported by this indexer schema (Prowlarr expects at least one of 'Newznab' or 'Torznab').
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Search.SearchController.Search(System.Text.Json.JsonElement,System.Nullable{System.Boolean})">
+            <summary>
+            Perform a combined metadata and indexer search using a structured request body.
+            Supports simple (metadata-only) and advanced (indexer) search modes.
+            </summary>
+            <param name="reqJson">Search request JSON with query, mode, region, and optional filters.</param>
+            <param name="simplified">When true (default), return simplified metadata for the "Add New" workflow.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Search.SearchController.Search(System.String,System.String,System.Collections.Generic.List{System.String},System.Boolean,Listenarr.Domain.Search.SearchSortBy,Listenarr.Domain.Search.SearchSortDirection)">
+            <summary>
+            Search configured indexers for audiobook torrents/NZBs using query parameters.
+            </summary>
+            <param name="query">Search term.</param>
+            <param name="category">Optional category filter.</param>
+            <param name="apiIds">Optional list of specific API IDs to query.</param>
+            <param name="enrichedOnly">When true, return only metadata results that have enriched data.</param>
+            <param name="sortBy">Sort field (default: Seeders).</param>
+            <param name="sortDirection">Sort direction (default: Descending).</param>
+            <returns>Separated indexer and metadata results.</returns>
+        </member>
+        <member name="M:Listenarr.Api.Features.Search.SearchController.IntelligentSearch(System.String,System.String,System.Int32,System.Int32,System.String,System.Boolean,System.Double)">
+            <summary>
+            Perform an intelligent metadata search that automatically scores and ranks results using fuzzy matching.
+            </summary>
+            <param name="query">Search term (title, author, or combination).</param>
+            <param name="category">Optional category filter.</param>
+            <param name="candidateLimit">Maximum candidates to consider before ranking (default 50).</param>
+            <param name="returnLimit">Maximum results to return (default 50).</param>
+            <param name="containmentMode">Matching strictness: Relaxed or Strict (default Relaxed).</param>
+            <param name="requireAuthorAndPublisher">When true, only return results with both author and publisher.</param>
+            <param name="fuzzyThreshold">Minimum fuzzy-match score (0.0–1.0, default 0.7).</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Search.SearchController.SearchAudibleSeries(System.String,System.String)">
+            <summary>
+            Search for audiobook series by name using the Audible catalog provider.
+            </summary>
+            <param name="name">Series name to search for.</param>
+            <param name="region">Audible marketplace region (default: us).</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Search.SearchController.GetAudibleSeriesBooks(System.String,System.String)">
+            <summary>
+            Get all books in a series by the series ASIN.
+            </summary>
+            <param name="asin">Audible series ASIN.</param>
+            <param name="region">Audible marketplace region (default: us).</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Search.SearchController.IndexersSearch(System.String,System.String,Listenarr.Domain.Search.SearchSortBy,Listenarr.Domain.Search.SearchSortDirection,System.Boolean)">
+            <summary>
+            Search configured indexers only (no metadata enrichment). Supports MyAnonamouse-specific query parameters.
+            </summary>
+            <param name="query">Search term.</param>
+            <param name="category">Optional category filter.</param>
+            <param name="sortBy">Sort field (default: Seeders).</param>
+            <param name="sortDirection">Sort direction (default: Descending).</param>
+            <param name="isAutomaticSearch">Set to true when this search is triggered automatically rather than by user action.</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.Search.SearchController.TestApiConnection(System.String)">
+            <summary>
+            Test connectivity to a configured API source.
+            </summary>
+            <param name="apiId">API configuration ID to test.</param>
+            <returns>True if the connection succeeds, false otherwise.</returns>
+        </member>
+        <member name="M:Listenarr.Api.Features.Search.SearchController.SearchAudible(System.String,System.String,System.String)">
+            <summary>
+            Search the Audible catalog for audiobooks.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Search.SearchController.SearchByTitle(System.String,System.String,System.Int32)">
+            <summary>
+            Search for audiobooks by title, automatically fetching full metadata from configured sources.
+            Note: currently consumed by the Discord bot; changes here can cascade to that integration.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.Search.SearchController.SearchByApi(System.String,System.String,System.String,System.String,System.Nullable{System.Boolean},System.Nullable{System.Boolean},System.Nullable{System.Boolean},System.String,System.String,System.Nullable{System.Boolean},System.Nullable{System.Int32})">
+            <summary>
+            Search a specific API by ID
+            Note: This route uses a parameter and must come after all specific routes to avoid conflicts
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.SystemDiagnostics.DiagnosticsController.TestNotification(Listenarr.Api.Features.SystemDiagnostics.DiagnosticsController.TestNotificationRequest)">
+            <summary>
+            Send a test webhook notification to verify the configured webhook URL works correctly.
+            </summary>
+            <param name="req">Optional trigger type, data payload, and target webhook ID or URL.</param>
+            <remarks>Restricted to local or admin callers. The webhook URL must match a configured target.</remarks>
+        </member>
+        <member name="M:Listenarr.Api.Features.SystemDiagnostics.DiscordController.GetStatus">
+            <summary>
+            Check whether the configured bot token is valid and whether the bot is present in the configured guild (if one is set).
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.SystemDiagnostics.DiscordController.RegisterCommands">
+            <summary>
+            Register slash commands (guild-scoped if guild id configured, otherwise global) using the stored application id and bot token.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.SystemDiagnostics.DiscordController.StartBot">
+            <summary>
+            Start the Discord bot process.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.SystemDiagnostics.DiscordController.StopBot">
+            <summary>
+            Stop the Discord bot process.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.SystemDiagnostics.DiscordController.GetBotStatus">
+            <summary>
+            Get the current status of the Discord bot process.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.SystemDiagnostics.DiscordController.Diagnostics">
+            <summary>
+            Lightweight diagnostics to help debug bot startup issues in production.
+            Returns whether the bot directory and index.js exist and whether `node` is available.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.SystemDiagnostics.FfmpegController.GetInfo">
+            <summary>
+            Get the path to the bundled ffprobe binary and the associated license notice.
+            </summary>
+            <remarks>Restricted to local or admin callers.</remarks>
+        </member>
+        <member name="M:Listenarr.Api.Features.SystemDiagnostics.FfmpegController.RunFfprobe(Listenarr.Api.Dtos.FfprobeScanRequest)">
+            <summary>
+            Run ffprobe against a local audio file and return the raw JSON output.
+            </summary>
+            <param name="req">Request body containing the absolute path to the file to scan.</param>
+            <remarks>Restricted to local or admin callers. Only absolute, local file paths are accepted.</remarks>
+            <response code="200">ffprobe output including parsed JSON, exit code, stdout, and stderr.</response>
+            <response code="400">File path missing, relative, or non-local.</response>
+            <response code="404">File not found at the specified path.</response>
+        </member>
+        <member name="M:Listenarr.Api.Features.SystemDiagnostics.FileSystemController.BrowseDirectory(System.String)">
+            <summary>
+            Browse the server file system. Returns directories and files for a given path, or root drives if no path is provided.
+            </summary>
+            <param name="path">Directory path to browse. Leave empty to list root drives/directories.</param>
+            <returns>The current path, parent path, and a list of child items.</returns>
+        </member>
+        <member name="M:Listenarr.Api.Features.SystemDiagnostics.FileSystemController.ValidatePath(System.String)">
+            <summary>
+            Validate a file-system path, checking whether it exists and is writable.
+            </summary>
+            <param name="path">The absolute directory path to validate.</param>
+            <returns>Validation result with existence and writability flags.</returns>
+        </member>
+        <member name="M:Listenarr.Api.Features.SystemDiagnostics.FileSystemController.CheckVolume(System.String,System.String,System.Threading.CancellationToken)">
+            <summary>
+            Check whether two paths reside on the same volume. Moving files across volumes will break hardlinks.
+            </summary>
+            <param name="sourcePath">Source directory path.</param>
+            <param name="destPath">Destination directory path.</param>
+            <param name="cancellationToken">Request cancellation token.</param>
+            <returns>Volume comparison result including a warning if hardlinks will be broken.</returns>
+        </member>
+        <member name="M:Listenarr.Api.Features.SystemDiagnostics.SystemController.GetReady(System.Threading.CancellationToken)">
+            <summary>
+            Lightweight readiness probe for local tooling and reverse proxies.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.SystemDiagnostics.SystemController.GetSystemInfo">
+            <summary>
+            Get current system information including OS, runtime, memory, and CPU usage.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.SystemDiagnostics.SystemController.GetStorageInfo">
+            <summary>
+            Get storage information for the application's data directory and all configured root folders.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.SystemDiagnostics.SystemController.GetServiceHealth">
+            <summary>
+            Get health status of all services including download clients and external APIs.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.SystemDiagnostics.SystemController.GetLogs(System.Int32)">
+            <summary>
+            Get recent log entries.
+            </summary>
+            <param name="limit">Maximum number of log entries to return (default 100).</param>
+        </member>
+        <member name="M:Listenarr.Api.Features.SystemDiagnostics.SystemController.TestLogs">
+            <summary>
+            Generate test log messages at Info, Warning, and Error levels for debugging log broadcasting.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Api.Features.SystemDiagnostics.SystemController.DownloadLogs">
+            <summary>
+            Download the current log file as a text file attachment.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Api.Filters.GlobalApiDocumentationOperationFilter">
+            <summary>
+            Adds fallback OpenAPI documentation so every endpoint has useful summaries,
+            parameter descriptions, and response descriptions even when XML comments are missing.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Api.Filters.SwaggerSecurityRequirementDocumentFilter">
+            <summary>
+            Adds operation-level security requirements with resolved scheme names.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Api.Filters.SwaggerTagOrderDocumentFilter">
+            <summary>
+            Swagger document filter that defines a logical ordering and descriptions for API tags.
+            Tags are displayed in the order specified here; any unlisted tags appear at the end.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Api.Middleware.ApiKeyMiddleware">
+            <summary>
+            Middleware to accept an API key via header X-Api-Key and treat the request as authenticated when it matches the configured startup ApiKey.
+            This is intentionally simple: a valid key results in a lightweight ClaimsPrincipal so downstream authorization and the AuthenticationEnforcerMiddleware
+            will treat the request as authenticated. The key itself is stored in the startup config (config.json).
+            </summary>
+        </member>
+        <member name="T:Listenarr.Api.Middleware.RequestBodyLoggingMiddleware">
+            <summary>
+            Middleware to log incoming request bodies for debugging purposes.
+            Only logs for HTTP methods that typically carry request bodies (POST/PUT/PATCH).
+            Body is redacted using LogRedaction and truncated to a safe maximum length.
+            </summary>
+        </member>
+        <member name="M:Microsoft.AspNetCore.OpenApi.Generated.DocumentationCommentIdHelper.CreateDocumentationId(System.Type)">
+            <summary>
+            Generates a documentation comment ID for a type.
+            Example: T:Namespace.Outer+Inner`1 becomes T:Namespace.Outer.Inner`1
+            </summary>
+        </member>
+        <member name="M:Microsoft.AspNetCore.OpenApi.Generated.DocumentationCommentIdHelper.CreateDocumentationId(System.Reflection.PropertyInfo)">
+            <summary>
+            Generates a documentation comment ID for a property.
+            Example: P:Namespace.ContainingType.PropertyName or for an indexer P:Namespace.ContainingType.Item(System.Int32)
+            </summary>
+        </member>
+        <member name="M:Microsoft.AspNetCore.OpenApi.Generated.DocumentationCommentIdHelper.CreateDocumentationId(System.Type,System.String)">
+            <summary>
+            Generates a documentation comment ID for a property given its container type and property name.
+            Example: P:Namespace.ContainingType.PropertyName
+            </summary>
+        </member>
+        <member name="M:Microsoft.AspNetCore.OpenApi.Generated.DocumentationCommentIdHelper.CreateDocumentationId(System.Reflection.MethodInfo)">
+            <summary>
+            Generates a documentation comment ID for a method (or constructor).
+            For example:
+              M:Namespace.ContainingType.MethodName(ParamType1,ParamType2)~ReturnType
+              M:Namespace.ContainingType.#ctor(ParamType)
+            </summary>
+        </member>
+        <member name="M:Microsoft.AspNetCore.OpenApi.Generated.DocumentationCommentIdHelper.GetTypeDocId(System.Type,System.Boolean,System.Boolean)">
+            <summary>
+            Generates a documentation ID string for a type.
+            This method handles nested types (replacing '+' with '.'),
+            generic types, arrays, pointers, by-ref types, and generic parameters.
+            The <paramref name="includeGenericArguments"/> flag controls whether
+            constructed generic type arguments are emitted, while <paramref name="omitGenericArity"/>
+            controls whether the generic arity marker (e.g. "`1") is appended.
+            </summary>
+        </member>
+        <member name="M:Microsoft.AspNetCore.OpenApi.Generated.DocumentationCommentIdHelper.NormalizeDocId(System.String)">
+            <summary>
+            Normalizes a documentation comment ID to match the compiler-style format.
+            Strips the return type suffix for ordinary methods but retains it for conversion operators.
+            </summary>
+            <param name="docId">The documentation comment ID to normalize.</param>
+            <returns>The normalized documentation comment ID.</returns>
+        </member>
+    </members>
+</doc>

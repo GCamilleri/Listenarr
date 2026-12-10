@@ -1,0 +1,1432 @@
+<?xml version="1.0"?>
+<doc>
+    <assembly>
+        <name>Listenarr.Domain</name>
+    </assembly>
+    <members>
+        <member name="T:Listenarr.Domain.ActivityHistory.DownloadHistory">
+            <summary>
+            Event-sourced history of download state transitions.
+            Each record represents a state change event for a download.
+            This prevents duplicate downloads and provides audit trail.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.DownloadHistory.Id">
+            <summary>
+            Auto-incrementing primary key for the history entry
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.DownloadHistory.DownloadId">
+            <summary>
+            The unique download identifier (torrent hash or NZB ID) - UPPERCASE
+            This is the natural key that links to DownloadClientItem.DownloadId
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.DownloadHistory.EventType">
+            <summary>
+            Type of event that occurred
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.DownloadHistory.Status">
+            <summary>
+            Download status at the time of this event
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.DownloadHistory.EventDate">
+            <summary>
+            When this event occurred (UTC)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.DownloadHistory.AudiobookId">
+            <summary>
+            The audiobook this download was intended for (nullable if not yet matched)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.DownloadHistory.DownloadClient">
+            <summary>
+            Which download client this came from
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.DownloadHistory.DownloadClientId">
+            <summary>
+            Download client configuration ID
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.DownloadHistory.Protocol">
+            <summary>
+            Protocol used (Torrent or Usenet)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.DownloadHistory.Title">
+            <summary>
+            Title/name of the download
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.DownloadHistory.OutputPath">
+            <summary>
+            Output path where files were downloaded (if applicable)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.DownloadHistory.Data">
+            <summary>
+            Additional metadata about the event (JSON serialized)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.DownloadHistory.ErrorMessage">
+            <summary>
+            Error message if the event represents a failure
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.DownloadHistory.WasImported">
+            <summary>
+            Whether this download was successfully imported
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.DownloadHistory.ImportedAt">
+            <summary>
+            When the download was imported (if applicable)
+            </summary>
+        </member>
+        <member name="T:Listenarr.Domain.ActivityHistory.DownloadHistoryEventType">
+            <summary>
+            Types of events that can occur in the download lifecycle
+            Following an event-sourced pattern
+            </summary>
+        </member>
+        <member name="F:Listenarr.Domain.ActivityHistory.DownloadHistoryEventType.Grabbed">
+            <summary>
+            Download was grabbed/initiated
+            </summary>
+        </member>
+        <member name="F:Listenarr.Domain.ActivityHistory.DownloadHistoryEventType.Downloading">
+            <summary>
+            Download is actively downloading
+            </summary>
+        </member>
+        <member name="F:Listenarr.Domain.ActivityHistory.DownloadHistoryEventType.DownloadCompleted">
+            <summary>
+            Download finished downloading
+            </summary>
+        </member>
+        <member name="F:Listenarr.Domain.ActivityHistory.DownloadHistoryEventType.DownloadFailed">
+            <summary>
+            Download failed
+            </summary>
+        </member>
+        <member name="F:Listenarr.Domain.ActivityHistory.DownloadHistoryEventType.Imported">
+            <summary>
+            Download was imported successfully
+            </summary>
+        </member>
+        <member name="F:Listenarr.Domain.ActivityHistory.DownloadHistoryEventType.ImportFailed">
+            <summary>
+            Import failed
+            </summary>
+        </member>
+        <member name="F:Listenarr.Domain.ActivityHistory.DownloadHistoryEventType.Paused">
+            <summary>
+            Download was paused
+            </summary>
+        </member>
+        <member name="F:Listenarr.Domain.ActivityHistory.DownloadHistoryEventType.Resumed">
+            <summary>
+            Download was resumed
+            </summary>
+        </member>
+        <member name="F:Listenarr.Domain.ActivityHistory.DownloadHistoryEventType.Removed">
+            <summary>
+            Download was removed/deleted
+            </summary>
+        </member>
+        <member name="F:Listenarr.Domain.ActivityHistory.DownloadHistoryEventType.Checking">
+            <summary>
+            Download is being checked/verified
+            </summary>
+        </member>
+        <member name="F:Listenarr.Domain.ActivityHistory.DownloadHistoryEventType.Warning">
+            <summary>
+            Warning occurred (non-fatal)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.History.AudiobookId">
+            <summary>
+            The audiobook ID this history entry relates to (nullable for non-audiobook events)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.History.AudiobookExternalId">
+            <summary>
+            Compatibility/external audiobook identifier when the source uses a non-integer key.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.History.AudiobookTitle">
+            <summary>
+            Title of the audiobook (denormalized for display even if audiobook is deleted)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.History.SourceTitle">
+            <summary>
+            Denormalized release, file, or action subject displayed in activity history.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.History.EventType">
+            <summary>
+            Type of event: Added, Downloaded, Imported, Deleted, Updated, etc.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.History.Message">
+            <summary>
+            Detailed description of the event
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.History.Source">
+            <summary>
+            Source of the action: Manual, Search, Import, Download, etc.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.History.Timestamp">
+            <summary>
+            Timestamp of the event
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.History.NotificationSent">
+            <summary>
+            Whether a Discord notification was sent for this event
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.History.Data">
+            <summary>
+            Optional data payload (JSON string for additional context)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.History.Outcome">
+            <summary>
+            Stable operational outcome used by server-side filtering.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.History.DownloadId">
+            <summary>
+            Listenarr download record or external download identifier.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.History.DownloadClientId">
+            <summary>
+            Download client configuration associated with the action.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.History.CorrelationId">
+            <summary>
+            Groups attempts that belong to the same logical workflow.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.History.IdempotencyKey">
+            <summary>
+            Optional database-unique key for operationally idempotent events.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.History.ParentEventId">
+            <summary>
+            Optional parent event for attempt/detail relationships.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.ActivityHistory.History.Error">
+            <summary>
+            Failure detail retained separately from the display message.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Audiobooks.Audiobook.CreateBasicAudioMetadata">
+            <summary>
+            Create AudioMetadata from the Audiobook as a basic metadata for imported files
+            </summary>
+            <returns>AudioMetada based on the audiobook retrieved metadata</returns>
+        </member>
+        <member name="T:Listenarr.Domain.Audiobooks.AudiobookDeletionIntent">
+            <summary>
+            Durable intent for a delete-with-files workflow. The audiobook row remains
+            authoritative until filesystem cleanup reaches its persisted completion phase.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Audiobooks.AudioMetadata.Update(Listenarr.Domain.Audiobooks.AudioMetadata)">
+            <summary>
+            Update empty attributes with the given metadata
+            </summary>
+            <param name="value">New data to complete the current one</param>
+        </member>
+        <member name="T:Listenarr.Domain.Audiobooks.Enumerations.FileAction">
+            <summary>
+            Represents action that can be taken on files
+            This acts as a DTO too for the API layer
+            </summary>
+        </member>
+        <member name="T:Listenarr.Domain.Audiobooks.QualityProfile">
+            <summary>
+            Quality profile for automatic download selection
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Audiobooks.QualityProfile.Qualities">
+            <summary>
+            Ordered list of quality definitions with cutoff point
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Audiobooks.QualityProfile.CutoffQuality">
+            <summary>
+            The quality level to stop upgrading at (cutoff)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Audiobooks.QualityProfile.MinimumSize">
+            <summary>
+            Minimum file size in MB (0 = no minimum)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Audiobooks.QualityProfile.MaximumSize">
+            <summary>
+            Maximum file size in MB (0 = no maximum)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Audiobooks.QualityProfile.PreferredFormats">
+            <summary>
+            Preferred file formats in order of preference
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Audiobooks.QualityProfile.PreferredWords">
+            <summary>
+            Words/phrases that increase score (e.g., "unabridged", "retail")
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Audiobooks.QualityProfile.MustNotContain">
+            <summary>
+            Words/phrases that must NOT be in the title (e.g., "abridged", "sample")
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Audiobooks.QualityProfile.MustContain">
+            <summary>
+            Words/phrases that must be in the title
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Audiobooks.QualityProfile.PreferredLanguages">
+            <summary>
+            Preferred languages in order of preference (e.g., "English", "Spanish")
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Audiobooks.QualityProfile.MinimumSeeders">
+            <summary>
+            Minimum number of seeders for torrents (0 = no minimum)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Audiobooks.QualityProfile.MinimumScore">
+            <summary>
+            Minimum score threshold for automatic downloads
+            Releases with TotalScore below this will be rejected. 0 = no minimum (allow any score)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Audiobooks.QualityProfile.IsDefault">
+            <summary>
+            Whether this is the default profile for new audiobooks
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Audiobooks.QualityProfile.PreferNewerReleases">
+            <summary>
+            Whether to prefer newer releases (higher age score)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Audiobooks.QualityProfile.MaximumAge">
+            <summary>
+            Maximum age in days for releases (0 = no limit)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Audiobooks.QualityProfile.CustomGroupNames">
+            <summary>
+            Custom names for quality groups (codec -> custom name)
+            e.g., { "MP3": "Lossy MP3", "FLAC": "High Quality" }
+            </summary>
+        </member>
+        <member name="T:Listenarr.Domain.Audiobooks.QualityDefinition">
+            <summary>
+            Quality definition with priority - supports both flat (legacy) and grouped structure
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Audiobooks.QualityDefinition.Quality">
+            <summary>
+            Quality identifier (e.g., "MP3 320kbps", "AAC 192kbps", "FLAC")
+            For grouped qualities, this is the full quality ID (codec + bitrate)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Audiobooks.QualityDefinition.Allowed">
+            <summary>
+            Whether this quality is allowed for downloads
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Audiobooks.QualityDefinition.Priority">
+            <summary>
+            Priority order (lower number = higher priority, higher in list)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Audiobooks.QualityDefinition.Codec">
+            <summary>
+            Codec group (e.g., "MP3", "AAC", "FLAC", "OPUS")
+            Used for hierarchical organization in UI
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Audiobooks.QualityDefinition.Bitrate">
+            <summary>
+            Bitrate in kbps (null for lossless or codecs without specific bitrate)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Audiobooks.QualityDefinition.IsLossless">
+            <summary>
+            Whether this is a lossless codec
+            </summary>
+        </member>
+        <member name="T:Listenarr.Domain.Audiobooks.QualityScore">
+            <summary>
+            Scoring result for a search result
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Audiobooks.Rules.AudiobookSeriesMembershipHelper.ApplyToAudiobookPreservingPrimary(Listenarr.Domain.Audiobooks.Audiobook,System.Collections.Generic.IEnumerable{Listenarr.Domain.Audiobooks.AudiobookSeriesMembership},System.String,System.String,System.String)">
+            <summary>
+            Applies <paramref name="memberships"/> to the audiobook while preserving the user's
+            previously-chosen primary series. Used by metadata rescan so a refresh does not silently
+            revert the active series back to the metadata provider's default. If the incoming data no
+            longer contains the previously-primary series, the provider's default primary is kept.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Common.FileSystemPathIdentity.StoredPathMayIdentifySamePath(System.String,System.String,Listenarr.Domain.Common.FileSystemPathSemantics,System.Nullable{Listenarr.Domain.Common.FileSystemPathSemantics})">
+            <summary>
+            Conservatively compares a persisted path with a known candidate for exact
+            path identity. Recognized Windows namespace spellings are normalized only
+            for conflict detection; they are never returned for persistence or authority.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Common.FileSystemPathIdentity.StoredBoundaryMayContainPath(System.String,System.String,Listenarr.Domain.Common.FileSystemPathSyntax,Listenarr.Domain.Common.FileSystemCaseSensitivityMode)">
+            <summary>
+            Conservatively determines whether a persisted boundary may contain a known
+            host path under the boundary's requested case-sensitivity mode. This is a
+            safety predicate only: contextual interpretation must never be used to
+            authorize, normalize, or persist an ambiguous or otherwise invalid boundary.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Common.FileSystemPathIdentity.StoredPathMayTouchBoundary(System.String,System.String,Listenarr.Domain.Common.FileSystemPathSemantics,System.Nullable{Listenarr.Domain.Common.PathIdentitySnapshot},System.Nullable{Listenarr.Domain.Common.FileSystemPathSemantics})">
+            <summary>
+            Conservatively determines whether a persisted endpoint may overlap a known
+            boundary. This is a safety predicate only: a same-host or ambiguous spelling
+            that cannot be proven outside the boundary must be treated as overlapping.
+            </summary>
+        </member>
+        <member name="F:Listenarr.Domain.Common.FileUtils.AudioExtensions">
+            <summary>
+            Audio file extensions recognized by the import and scan pipelines.
+            Centralized here so that the scan service, import service, and completed download
+            processor all use the same set – preventing non-audio files (cover images, NFOs, etc.)
+            from being registered as AudiobookFile records only to be removed on the next scan.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Common.FileUtils.IsAudioFile(System.String)">
+            <summary>
+            Returns true when the file path has a recognized audio extension.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Common.FileUtils.GetUniqueDestinationPath(System.String,System.Func{System.String,System.Boolean},System.Collections.Generic.ISet{System.String})">
+            <summary>
+            Generates a unique destination path by appending a numeric suffix.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Common.FileUtils.AppendSequenceSuffix(System.String,System.Int32)">
+            <summary>
+            Appends a stable sequence suffix (e.g. "-01") to the final filename segment.
+            Keeps any parent directories intact.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Common.FileUtils.IsPathInsideOf(System.String,System.String)">
+            <summary>
+            Returns true if the given childPath (either file or directory) is inside of the parentPath
+            </summary>
+            <param name="childPath">Path to test</param>
+            <param name="parentPath">Supposed parent path</param>
+            <returns>True when childPath is inside parentPath</returns>
+        </member>
+        <member name="M:Listenarr.Domain.Common.FileUtils.GetAbsolutePath(System.String[])">
+            <summary>
+            Returns a path composed of all the given segments. The returned path is OS agnostic (C:\ or /)
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Common.FileUtils.CombineRelativePath(System.String,System.String[])">
+            <summary>
+            Joins relative path segments onto a base path without allowing rooted child segments.
+            Leading separators on child segments are treated as relative separators.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Common.FileUtils.SafeFileName(System.String)">
+            <summary>
+            Create a filesystem-safe name from arbitrary text by removing invalid path characters
+            and normalizing whitespace. Keeps it conservative to avoid unexpected folder creation.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Common.FileUtils.CombineWithOptionalBase(System.String,System.String)">
+            <summary>
+            Combines a relative candidate path with an optional base path without trimming
+            path-segment whitespace. The base path may be a filesystem root (/, C:\, or
+            \\server\share), so do not trim separators from the base before joining.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Common.FileUtils.TryNormalizeUserProvidedDirectoryPathForCurrentOs(System.String,System.String@,System.String@,System.Boolean,System.Boolean)">
+            <summary>
+            Validates and normalizes a user-provided directory path that Listenarr will store or create.
+            This must not be used for externally reported download-client source paths, where whitespace
+            and other path identity details must be preserved exactly as reported by the client.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Common.FileUtils.HasLeadingWhitespaceBeforeRootedPath(System.String)">
+            <summary>
+            Detects values that visually look like absolute paths after accidental leading whitespace.
+            Do not trim user-provided paths before validation because Unix path-segment whitespace is valid.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Domain.Common.AudioQualityInput">
+            <summary>
+            Normalised, unit-explicit view of an audio file's quality-relevant facts.
+            All three call-sites (status evaluator, automatic search, library controller)
+            hold different carrier types, so they project into this single record before
+            asking <see cref="T:Listenarr.Domain.Common.QualityMatcher"/> to match against a profile.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Common.AudioQualityInput.Codec">
+            <summary>Raw codec as reported by ffprobe (e.g. "aac", "mp3", "flac", "opus", "vorbis").</summary>
+        </member>
+        <member name="P:Listenarr.Domain.Common.AudioQualityInput.Container">
+            <summary>Container (e.g. "M4B", "M4A", "MP4", "OGG").</summary>
+        </member>
+        <member name="P:Listenarr.Domain.Common.AudioQualityInput.Format">
+            <summary>Format/extension fallback (e.g. "mp3", "flac").</summary>
+        </member>
+        <member name="P:Listenarr.Domain.Common.AudioQualityInput.BitrateBitsPerSecond">
+            <summary>Bitrate in <b>bits per second</b> (the unit used by file/metadata carriers).</summary>
+        </member>
+        <member name="P:Listenarr.Domain.Common.AudioQualityInput.Path">
+            <summary>Optional file path, used only as an extension fallback.</summary>
+        </member>
+        <member name="T:Listenarr.Domain.Common.QualityMatchKind">
+            <summary>Outcome category for <see cref="M:Listenarr.Domain.Common.QualityMatcher.Match(Listenarr.Domain.Common.AudioQualityInput,Listenarr.Domain.Audiobooks.QualityProfile)"/>.</summary>
+        </member>
+        <member name="F:Listenarr.Domain.Common.QualityMatchKind.Matched">
+            <summary>A profile rung was matched.</summary>
+        </member>
+        <member name="F:Listenarr.Domain.Common.QualityMatchKind.CodecMismatch">
+            <summary>The file's codec is not present in the profile at all.</summary>
+        </member>
+        <member name="F:Listenarr.Domain.Common.QualityMatchKind.NoBitrateRung">
+            <summary>The codec matched but the profile has no bitrate rung the file can land on.</summary>
+        </member>
+        <member name="F:Listenarr.Domain.Common.QualityMatchKind.Unknown">
+            <summary>The profile has no qualities to match against.</summary>
+        </member>
+        <member name="T:Listenarr.Domain.Common.QualityMatchResult">
+            <summary>Result of matching a file to a profile.</summary>
+        </member>
+        <member name="M:Listenarr.Domain.Common.QualityMatchResult.#ctor(Listenarr.Domain.Common.QualityMatchKind,Listenarr.Domain.Audiobooks.QualityDefinition)">
+            <summary>Result of matching a file to a profile.</summary>
+        </member>
+        <member name="T:Listenarr.Domain.Common.QualityMatcher">
+             <summary>
+             Profile-driven quality matching. The single source of truth for what a profile's
+             <see cref="P:Listenarr.Domain.Audiobooks.QualityDefinition.Priority"/> ordering means (lower number = higher quality)
+             and how an on-disk file maps onto a profile's quality rungs.
+            
+             Replaces the previous string-label classifiers that emitted container labels such as
+             "M4B" (which never equalled a codec/bitrate rung like "AAC 256kbps", so the cutoff was
+             never met and the audiobook was re-downloaded forever).
+             </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Common.QualityMatcher.Match(Listenarr.Domain.Common.AudioQualityInput,Listenarr.Domain.Audiobooks.QualityProfile)">
+            <summary>
+            Match a file to the highest profile rung it meets or exceeds (round-down).
+            Returns <see cref="F:Listenarr.Domain.Common.QualityMatchKind.CodecMismatch"/> when the file's codec is not in
+            the profile at all (instead of silently treating it as the lowest possible quality).
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Common.QualityMatcher.MatchLabel(Listenarr.Domain.Common.AudioQualityInput,Listenarr.Domain.Audiobooks.QualityProfile)">
+            <summary>The profile rung label a file maps to, or null if it does not match.</summary>
+        </member>
+        <member name="M:Listenarr.Domain.Common.QualityMatcher.MeetsCutoff(Listenarr.Domain.Common.AudioQualityInput,Listenarr.Domain.Audiobooks.QualityProfile)">
+            <summary>
+            Whether a file meets or exceeds the profile cutoff. A blank cutoff is always met;
+            a missing/codec-mismatched file is not.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Common.QualityMatcher.LabelMeetsCutoff(System.String,Listenarr.Domain.Audiobooks.QualityProfile)">
+            <summary>
+            Whether a known quality <paramref name="qualityLabel"/> (e.g. a value stored in download
+            metadata) meets or exceeds the profile cutoff.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Common.QualityMatcher.IsLabelBetter(System.String,System.String,Listenarr.Domain.Audiobooks.QualityProfile)">
+            <summary>
+            Whether <paramref name="candidate"/> is strictly higher quality than <paramref name="existing"/>
+            (lower priority number). An unknown candidate is never better; an unknown existing is always beaten.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Common.QualityMatcher.EffectiveRung(Listenarr.Domain.Audiobooks.QualityDefinition)">
+            <summary>
+            Resolve a rung's effective (codec group, bitrate-kbps, lossless) using the structured
+            fields when present and parsing the <see cref="P:Listenarr.Domain.Audiobooks.QualityDefinition.Quality"/> label otherwise
+            (seed/legacy rungs only set Quality + Priority).
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Common.QualityMatcher.MapCodec(Listenarr.Domain.Common.AudioQualityInput)">
+            <summary>Map a file's codec/container/format/extension onto the set of profile codec groups it satisfies.</summary>
+        </member>
+        <member name="F:Listenarr.Domain.Common.QualityMatcher.LosslessGroups">
+            <summary>Codec groups that represent lossless audio (see <see cref="M:Listenarr.Domain.Common.QualityMatcher.MapCodec(Listenarr.Domain.Common.AudioQualityInput)"/>).</summary>
+        </member>
+        <member name="M:Listenarr.Domain.Common.QualityMatcher.NormalizeKbps(System.Nullable{System.Int32})">
+            <summary>Convert a bitrate to kbps, guarding values already expressed in kbps.</summary>
+        </member>
+        <member name="M:Listenarr.Domain.Common.TitleUtils.AreTitlesSimilarWithLevenstein(System.String,System.String)">
+            <summary>
+            Check if two titles are similar (normalized comparison)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Configuration.ApplicationSettings.WebhookUrl">
+            <summary>
+            Webhook URL for sending notifications (legacy single webhook).
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Configuration.ApplicationSettings.EnabledNotificationTriggers">
+            <summary>
+            List of enabled notification triggers (legacy).
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Configuration.ApplicationSettings.Webhooks">
+            <summary>
+            Multiple webhooks configuration (new format).
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Configuration.ApplicationSettings.AdminUsername">
+            <summary>
+            Admin username submitted from the UI (not persisted to the settings table).
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Configuration.ApplicationSettings.DiscordBotEnabled">
+            <summary>
+            Enable (persisted) Discord bot integration settings. The bot process may read these settings to
+            automatically login / register commands.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Configuration.ApplicationSettings.DiscordApplicationId">
+            <summary>
+            Discord Application (Client) ID for registering application commands.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Configuration.ApplicationSettings.DiscordGuildId">
+            <summary>
+            Optional Guild ID to register commands in a single guild for faster deployment during testing.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Configuration.ApplicationSettings.DiscordChannelId">
+            <summary>
+            Optional Channel ID to restrict bot interactions to a single channel. If set, the bot
+            will ignore interactions from other channels unless the bot configuration allows it.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Configuration.ApplicationSettings.DiscordBotToken">
+            <summary>
+            Bot token used by an external bot process to authenticate to Discord.
+            NOTE: Storing tokens in the database has security implications. Consider using a secrets manager
+            for production deployments.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Configuration.ApplicationSettings.ProwlarrUrl">
+            <summary>
+            Saved Prowlarr host/URL used by the indexer import flow.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Configuration.ApplicationSettings.ProwlarrPort">
+            <summary>
+            Optional saved Prowlarr port used by the indexer import flow.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Configuration.ApplicationSettings.ProwlarrApiKeyEncrypted">
+            <summary>
+            Encrypted Prowlarr API key used by the indexer import flow.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Configuration.ApplicationSettings.ProwlarrTagFilter">
+            <summary>
+            Optional Prowlarr tag filter used by the indexer import flow.
+            When set, only indexers with this tag are imported and the audiobook category filter is bypassed.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Configuration.ApplicationSettings.DiscordCommandGroupName">
+            <summary>
+            Primary command group name (e.g. "request"). We'll create a slash command with this group and
+            a subcommand for specific request types (e.g. "audiobook").
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Configuration.ApplicationSettings.DiscordCommandSubcommandName">
+            <summary>
+            Subcommand name for audiobooks (e.g. "audiobook"). Combined with the group this yields "/request audiobook".
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Configuration.ApplicationSettings.DiscordBotUsername">
+            <summary>
+            Optional custom username for the Discord bot. If set, the bot will attempt to change its username.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Configuration.ApplicationSettings.DiscordBotAvatar">
+            <summary>
+            Optional avatar URL for the Discord bot. If set, the bot will attempt to change its avatar.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Configuration.ApplicationSettings.EnableAmazonSearch">
+            <summary>
+            Enable searching Amazon as part of intelligent searches.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Configuration.ApplicationSettings.EnableAudibleSearch">
+            <summary>
+            Enable searching Audible as part of intelligent searches.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Configuration.ApplicationSettings.EnableOpenLibrarySearch">
+            <summary>
+            Enable using OpenLibrary augmentation during intelligent searches.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Configuration.ApplicationSettings.DefaultSearchRegion">
+            <summary>
+            Preferred default Audible/Audible market region for Add New searches.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Configuration.ApplicationSettings.DefaultSearchLanguage">
+            <summary>
+            Preferred default language filter for Add New searches.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Domain.Downloads.CompatibilityFilePublicationJournal">
+            <summary>
+            Recovery state for publication on storage that cannot expose durable object
+            generations. Protocol v1 is retain-only; protocol v2 can authorize verified,
+            policy-gated source cleanup after registration commits for the entire batch.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.Download.Progress">
+            <summary>
+            Progress of the download.
+            From 0 to 100 by convention
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.Download.ImportBlockReason">
+            <summary>
+            Tracks why a download is ImportBlocked (error code for categorization)
+            Examples: "InvalidFormat", "MissingMetadata", "FileMoveError", "AlreadyImported"
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.Download.ImportBlockMessages">
+            <summary>
+            List of user-facing error messages explaining why import failed
+            Multiple messages can be added as validation discovers multiple issues
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.Download.ImportAttempts">
+            <summary>
+            Number of import attempts made for this download
+            Helps identify chronically failing imports
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.Download.LastImportedAt">
+            <summary>
+            When the download was last imported successfully (for idempotency tracking)
+            If null and Status=Moved, import happened but wasn't recorded
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.Download.HistoryId">
+            <summary>
+            Unique identifier from download history to track import event
+            Links to DownloadHistory.Id for audit trail
+            </summary>
+        </member>
+        <member name="T:Listenarr.Domain.Downloads.QueueItem">
+            <summary>
+            Represents a download item in the queue with live status from download clients
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.QueueItem.AudiobookId">
+            <summary>
+            Link to the audiobook record this download is associated with (if any).
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.QueueItem.RemotePath">
+            <summary>
+            The path as reported by the download client (may be in different mount point)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.QueueItem.LocalPath">
+            <summary>
+            The path translated for Listenarr's filesystem (after applying remote path mapping)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.QueueItem.ContentPath">
+            <summary>
+            The full path to the downloaded content (file or folder).
+            For qBittorrent: content_path field (save_path + name)
+            This is often the most accurate path for locating the actual downloaded file/folder.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.QueueItem.SourceFiles">
+            <summary>
+            Exact source files reported by the download client for this download.
+            Used internally to scope automatic imports to files that actually belong
+            to the download, even when the surrounding directory contains unrelated files.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.QueueItem.CompletionTime">
+            <summary>
+            The time when the download was detected as complete.
+            Used for stability window validation before import.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.QueueItem.ClientFailureReason">
+            <summary>
+            Raw client failure reason used for retry policy decisions. This is hidden from
+            API consumers because ErrorMessage owns the user-facing text.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Downloads.QueueItem.Clone">
+            <summary>
+            Creates a shallow copy of this QueueItem.
+            Used by GetImportItem to avoid modifying the original item.
+            Matches DownloadClientItem.Clone() pattern.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientConfiguration.RemoveCompletedDownloads">
+            <summary>
+            Cleanup behavior after successful import: "none", "remove", "remove_and_delete"
+            </summary>
+        </member>
+        <member name="T:Listenarr.Domain.Downloads.DownloadProtocol">
+            <summary>
+            Protocol type for download clients
+            </summary>
+        </member>
+        <member name="T:Listenarr.Domain.Downloads.DownloadItemStatus">
+            <summary>
+            Normalized status for download items across all clients
+            </summary>
+        </member>
+        <member name="T:Listenarr.Domain.Downloads.DownloadClientItemClientInfo">
+            <summary>
+            Metadata about which download client a DownloadClientItem originated from
+            </summary>
+        </member>
+        <member name="T:Listenarr.Domain.Downloads.DownloadClientItem">
+            <summary>
+            Normalized representation of a download queue item from any download client.
+            This follows the DownloadClientItem pattern for consistency across
+            qBittorrent, Transmission, SABnzbd, NZBGet, etc.
+            
+            All download clients are expected to map their native queue items to this structure.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItem.DownloadId">
+            <summary>
+            Unique identifier for this download within the client.
+            For torrents: info hash (SHA1 uppercase hex, 40 characters)
+            For usenet: client-specific ID (NZO ID, NZB ID, etc)
+            
+            This is the key that links client queue items to Download records.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItem.DownloadClientInfo">
+            <summary>
+            Metadata about which download client this item originated from
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItem.Title">
+            <summary>
+            Download title (release name from client)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItem.Category">
+            <summary>
+            Category or label assigned by the client.
+            Used to filter downloads by type (audiobooks, music, etc).
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItem.TotalSize">
+            <summary>
+            Total size of the download in bytes
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItem.RemainingSize">
+            <summary>
+            Remaining bytes to download
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItem.RemainingTime">
+            <summary>
+            Estimated time to completion
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItem.SeedRatio">
+            <summary>
+            Torrent seed ratio (if applicable)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItem.OutputPath">
+            <summary>
+            Final output path after download completes.
+            May require GetImportItem() to resolve for some clients.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItem.Status">
+            <summary>
+            Current download status (normalized across all clients)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItem.Message">
+            <summary>
+            Optional message from the client (warnings, errors)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItem.IsEncrypted">
+            <summary>
+            Whether the download is encrypted/password-protected
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItem.CanBeRemoved">
+            <summary>
+            Whether the download can be safely removed from the client
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItem.CanMoveFiles">
+            <summary>
+            Whether the download can be moved to another path
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItem.Removed">
+            <summary>
+            Whether this item has been marked as removed (for cleanup tracking)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItem.Progress">
+            <summary>
+            Download progress (0.0 to 100.0)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItem.DownloadSpeed">
+            <summary>
+            Current download speed in bytes per second
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItem.Seeders">
+            <summary>
+            Number of seeders (for torrents)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItem.Leechers">
+            <summary>
+            Number of leechers (for torrents)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItem.AddedAt">
+            <summary>
+            When the download was added to the client
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Downloads.DownloadClientItem.Clone">
+            <summary>
+            Creates a shallow copy of this DownloadClientItem.
+            Used by GetImportItem to avoid modifying the original item.
+            Matches the pattern for resolving final paths.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Downloads.DownloadClientItem.IsComplete">
+            <summary>
+            Helper to check if download is complete
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Downloads.DownloadClientItem.HasFailed">
+            <summary>
+            Helper to check if download has failed
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Downloads.DownloadClientItem.IsDownloading">
+            <summary>
+            Helper to check if download is actively downloading
+            </summary>
+        </member>
+        <member name="T:Listenarr.Domain.Downloads.DownloadClientItemQuery">
+            <summary>
+            Stage 4: Query object for finding downloads in clients
+            Used by hash retrieval retry logic
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItemQuery.DownloadId">
+            <summary>
+            Download ID (natural key: torrent hash or NZB ID)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItemQuery.Title">
+            <summary>
+            Title/name of the download for fallback matching
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItemQuery.AudiobookId">
+            <summary>
+            Audiobook ID this download is for
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItemQuery.AddedDate">
+            <summary>
+            When the download was first grabbed/added
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItemQuery.DownloadClient">
+            <summary>
+            Download client this was sent to
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItemQuery.DownloadClientId">
+            <summary>
+            Download client ID
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItemQuery.Protocol">
+            <summary>
+            Protocol (Torrent or Usenet)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItemQuery.RetryCount">
+            <summary>
+            Number of times we've tried to retrieve the hash
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadClientItemQuery.LastRetry">
+            <summary>
+            When we last attempted retrieval
+            </summary>
+        </member>
+        <member name="T:Listenarr.Domain.Downloads.DownloadProcessingJob">
+            <summary>
+            Represents a post-processing job for completed downloads
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadProcessingJob.DownloadId">
+            <summary>
+            The download this job is processing
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadProcessingJob.JobType">
+            <summary>
+            Type of processing job
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadProcessingJob.Status">
+            <summary>
+            Current status of the job
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadProcessingJob.Priority">
+            <summary>
+            Priority of the job (higher = more important)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadProcessingJob.SourcePath">
+            <summary>
+            Source file path (before processing)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadProcessingJob.DestinationPath">
+            <summary>
+            Destination file path (after processing)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadProcessingJob.DownloadClientId">
+            <summary>
+            Download client ID for path mapping
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadProcessingJob.RetryCount">
+            <summary>
+            Number of retry attempts made
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadProcessingJob.MaxRetries">
+            <summary>
+            Maximum number of retries allowed
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadProcessingJob.ErrorMessage">
+            <summary>
+            Error message if job failed
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadProcessingJob.CreatedAt">
+            <summary>
+            When the job was created
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadProcessingJob.StartedAt">
+            <summary>
+            When processing started
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadProcessingJob.CompletedAt">
+            <summary>
+            When the job was completed (successfully or failed permanently)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadProcessingJob.NextRetryAt">
+            <summary>
+            When to retry next (for failed jobs)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadProcessingJob.JobData">
+            <summary>
+            Additional job-specific data (stored as JSON)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.DownloadProcessingJob.ProcessingLog">
+            <summary>
+            Processing log entries
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Downloads.DownloadProcessingJob.AddLogEntry(System.String)">
+            <summary>
+            Add a log entry with timestamp
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Downloads.DownloadProcessingJob.UnStuck(System.String)">
+            <summary>
+            Indicates a job as Pending, effectively setting it for queue processing
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Downloads.DownloadProcessingJob.MarkAsProcessing">
+            <summary>
+            Indicates a job has started
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Downloads.DownloadProcessingJob.MarkAsFailed(System.String)">
+            <summary>
+            Mark job as failed with error message
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Downloads.DownloadProcessingJob.MarkAsCompleted">
+            <summary>
+            Mark job as completed successfully
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Downloads.DownloadProcessingJob.ScheduleRetry(System.String)">
+            <summary>
+            Schedule job for retry with exponential backoff
+            </summary>
+        </member>
+        <member name="T:Listenarr.Domain.Downloads.FileMutationJournal">
+            <summary>
+            Durable coordination for a single final-name file mutation. Filesystem paths
+            contain only user content; recovery authority is persisted in SQLite.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Domain.Downloads.RemotePathMapping">
+            <summary>
+            Represents a path mapping between a download client's path and Listenarr's path.
+            Used when download clients run in different containers/systems with different mount points.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.RemotePathMapping.DownloadClientId">
+            <summary>
+            The download client this mapping applies to
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.RemotePathMapping.Name">
+            <summary>
+            User-friendly name for this mapping
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.RemotePathMapping.RemotePath">
+            <summary>
+            The path as seen by the download client (e.g., "/downloads/listenarr/")
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.RemotePathMapping.LocalPath">
+            <summary>
+            The path as seen by Listenarr (e.g., "/server/downloads/complete/listenarr/")
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.RemotePathMapping.CreatedAt">
+            <summary>
+            When this mapping was created
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Downloads.RemotePathMapping.UpdatedAt">
+            <summary>
+            When this mapping was last updated
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Downloads.RemotePathMapping.NormalizePaths">
+            <summary>
+            Normalize path separators for consistency
+            </summary>
+        </member>
+        <member name="T:Listenarr.Domain.Downloads.ReprocessResult">
+            <summary>
+            Result of a download reprocessing operation
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Search.Indexer.Name">
+            <summary>
+            User-friendly name for the indexer
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Search.Indexer.Type">
+            <summary>
+            Type of indexer: Torrent or Usenet
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Search.Indexer.Implementation">
+            <summary>
+            Implementation type (e.g., "Newznab", "Torznab", "Custom")
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Search.Indexer.Url">
+            <summary>
+            Base URL for the indexer API
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Search.Indexer.ApiKey">
+            <summary>
+            API key for authentication
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Search.Indexer.Categories">
+            <summary>
+            Categories to search (comma-separated or JSON array)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Search.Indexer.AnimeCategories">
+            <summary>
+            Anime categories (comma-separated or JSON array)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Search.Indexer.Tags">
+            <summary>
+            Tags for filtering (comma-separated)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Search.Indexer.EnableRss">
+            <summary>
+            Whether to enable RSS sync
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Search.Indexer.EnableAutomaticSearch">
+            <summary>
+            Whether to enable automatic search
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Search.Indexer.EnableInteractiveSearch">
+            <summary>
+            Whether to enable interactive search
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Search.Indexer.EnableAnimeStandardSearch">
+            <summary>
+            Whether to search for anime using standard numbering
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Search.Indexer.IsEnabled">
+            <summary>
+            Whether the indexer is enabled
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Search.Indexer.Priority">
+            <summary>
+            Priority for search order (lower = higher priority)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Search.Indexer.MinimumAge">
+            <summary>
+            Minimum age in minutes before NZBs are grabbed
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Search.Indexer.Retention">
+            <summary>
+            Retention in days (Usenet only)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Search.Indexer.MaximumSize">
+            <summary>
+            Maximum size in MB (0 = unlimited)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Search.Indexer.AdditionalSettings">
+            <summary>
+            Additional configuration settings (JSON)
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Search.Indexer.CreatedAt">
+            <summary>
+            When the indexer was created
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Search.Indexer.UpdatedAt">
+            <summary>
+            When the indexer was last updated
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Search.Indexer.LastTestedAt">
+            <summary>
+            When the indexer was last tested
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Search.Indexer.LastTestSuccessful">
+            <summary>
+            Result of last test
+            </summary>
+        </member>
+        <member name="P:Listenarr.Domain.Search.Indexer.LastTestError">
+            <summary>
+            Error message from last test
+            </summary>
+        </member>
+        <member name="T:Listenarr.Domain.Search.BaseSearchResult">
+            <summary>
+            Base class for all search results with common properties
+            </summary>
+        </member>
+        <member name="T:Listenarr.Domain.Search.IndexerSearchResult">
+            <summary>
+            Search result from torrent/NZB indexers
+            </summary>
+        </member>
+        <member name="T:Listenarr.Domain.Search.MetadataSearchResult">
+            <summary>
+            Search result from audiobook metadata sources (Audible, Audnexus, etc.)
+            </summary>
+        </member>
+        <member name="T:Listenarr.Domain.Search.SearchResult">
+            <summary>
+            Legacy SearchResult class - kept for backwards compatibility
+            Combines both indexer and metadata properties
+            </summary>
+        </member>
+        <member name="T:Listenarr.Domain.Search.IndexerResultDto">
+            <summary>
+            DTO representing indexer results in a Prowlarr-like shape for the public API
+            </summary>
+        </member>
+        <member name="T:Listenarr.Domain.Search.SearchResponse">
+            <summary>
+            Response wrapper for search operations that can contain different types of results
+            </summary>
+        </member>
+        <member name="T:Listenarr.Domain.Search.SearchResultConverters">
+            <summary>
+            Conversion methods for search result types
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Search.SearchResultConverters.ToSimplified(Listenarr.Domain.Search.SearchResult)">
+            <summary>
+            Convert SearchResult to simplified DTO (removes torrent/NZB fields)
+            Useful for advanced search responses which focus on metadata
+            </summary>
+        </member>
+        <member name="M:Listenarr.Domain.Search.SearchResultConverters.ToSimplifiedList(System.Collections.Generic.IEnumerable{Listenarr.Domain.Search.SearchResult})">
+            <summary>
+            Convert list of SearchResults to simplified DTOs
+            </summary>
+        </member>
+        <member name="T:Listenarr.Domain.Search.SearchSortBy">
+            <summary>
+            Sort criteria for search results
+            </summary>
+        </member>
+        <member name="F:Listenarr.Domain.Search.SearchSortBy.Seeders">
+            <summary>
+            Sort by number of seeders (torrents only)
+            </summary>
+        </member>
+        <member name="F:Listenarr.Domain.Search.SearchSortBy.Size">
+            <summary>
+            Sort by file size
+            </summary>
+        </member>
+        <member name="F:Listenarr.Domain.Search.SearchSortBy.PublishedDate">
+            <summary>
+            Sort by publication date
+            </summary>
+        </member>
+        <member name="F:Listenarr.Domain.Search.SearchSortBy.Title">
+            <summary>
+            Sort by title (alphabetical)
+            </summary>
+        </member>
+        <member name="F:Listenarr.Domain.Search.SearchSortBy.Source">
+            <summary>
+            Sort by source/indexer name
+            </summary>
+        </member>
+        <member name="F:Listenarr.Domain.Search.SearchSortBy.Quality">
+            <summary>
+            Sort by quality score (when available)
+            </summary>
+        </member>
+        <member name="F:Listenarr.Domain.Search.SearchSortBy.Smart">
+            <summary>
+            Smart ranking inspired by Prowlarr (multi-tiered scoring)
+            </summary>
+        </member>
+        <member name="F:Listenarr.Domain.Search.SearchSortBy.Language">
+            <summary>
+            Sort by language token (e.g., English, Spanish)
+            </summary>
+        </member>
+        <member name="F:Listenarr.Domain.Search.SearchSortBy.Grabs">
+            <summary>
+            Sort by grabs/snatches (Usenet / DDL popularity)
+            </summary>
+        </member>
+        <member name="T:Listenarr.Domain.Search.SearchSortDirection">
+            <summary>
+            Sort direction for search results
+            </summary>
+        </member>
+        <member name="F:Listenarr.Domain.Search.SearchSortDirection.Ascending">
+            <summary>
+            Sort in ascending order
+            </summary>
+        </member>
+        <member name="F:Listenarr.Domain.Search.SearchSortDirection.Descending">
+            <summary>
+            Sort in descending order
+            </summary>
+        </member>
+        <member name="T:Listenarr.Domain.SystemDiagnostics.StorageInfo">
+            <summary>
+            Storage information returned by <c>GET /system/storage</c>.
+            </summary>
+            <remarks>
+            The top-level <c>UsedBytes</c>/<c>TotalBytes</c>/<c>FreeBytes</c>/<c>UsedPercentage</c>/
+            <c>*Formatted</c>/<c>DriveName</c>/<c>Status</c> fields are retained for backwards
+            compatibility and describe the <b>App Data disk</b> (the config volume holding the
+            database, logs, and cache). Per-disk detail — the System disk (container root), the
+            App Data disk, and one entry per configured root folder — is in <see cref="P:Listenarr.Domain.SystemDiagnostics.StorageInfo.Disks"/>.
+            </remarks>
+        </member>
+        <member name="P:Listenarr.Domain.SystemDiagnostics.StorageInfo.UsedBytes">
+            <summary>Used bytes on the App Data disk (legacy; see <see cref="P:Listenarr.Domain.SystemDiagnostics.StorageInfo.Disks"/> for per-disk detail).</summary>
+        </member>
+        <member name="P:Listenarr.Domain.SystemDiagnostics.StorageInfo.TotalBytes">
+            <summary>Total bytes on the App Data disk (legacy; see <see cref="P:Listenarr.Domain.SystemDiagnostics.StorageInfo.Disks"/> for per-disk detail).</summary>
+        </member>
+        <member name="P:Listenarr.Domain.SystemDiagnostics.StorageInfo.FreeBytes">
+            <summary>Free bytes on the App Data disk (legacy; see <see cref="P:Listenarr.Domain.SystemDiagnostics.StorageInfo.Disks"/> for per-disk detail).</summary>
+        </member>
+        <member name="P:Listenarr.Domain.SystemDiagnostics.StorageInfo.UsedPercentage">
+            <summary>Used percentage of the App Data disk (legacy; see <see cref="P:Listenarr.Domain.SystemDiagnostics.StorageInfo.Disks"/> for per-disk detail).</summary>
+        </member>
+        <member name="P:Listenarr.Domain.SystemDiagnostics.StorageInfo.DriveName">
+            <summary>Path of the App Data disk that the legacy fields describe (legacy; see <see cref="P:Listenarr.Domain.SystemDiagnostics.StorageInfo.Disks"/>).</summary>
+        </member>
+        <member name="P:Listenarr.Domain.SystemDiagnostics.StorageInfo.Disks">
+            <summary>Per-disk storage: System (container root), App Data, then one entry per configured root folder.</summary>
+        </member>
+    </members>
+</doc>

@@ -1,0 +1,13 @@
+/Users/gianni.camilleri/Solutions/personal/Listenarr/.claude/worktrees/plan-02/listenarr.domain/bin/Debug/net10.0/Listenarr.Domain.deps.json
+/Users/gianni.camilleri/Solutions/personal/Listenarr/.claude/worktrees/plan-02/listenarr.domain/bin/Debug/net10.0/Listenarr.Domain.dll
+/Users/gianni.camilleri/Solutions/personal/Listenarr/.claude/worktrees/plan-02/listenarr.domain/bin/Debug/net10.0/Listenarr.Domain.pdb
+/Users/gianni.camilleri/Solutions/personal/Listenarr/.claude/worktrees/plan-02/listenarr.domain/bin/Debug/net10.0/Listenarr.Domain.xml
+/Users/gianni.camilleri/Solutions/personal/Listenarr/.claude/worktrees/plan-02/listenarr.domain/obj/Debug/net10.0/Listenarr.Domain.GeneratedMSBuildEditorConfig.editorconfig
+/Users/gianni.camilleri/Solutions/personal/Listenarr/.claude/worktrees/plan-02/listenarr.domain/obj/Debug/net10.0/Listenarr.Domain.AssemblyInfoInputs.cache
+/Users/gianni.camilleri/Solutions/personal/Listenarr/.claude/worktrees/plan-02/listenarr.domain/obj/Debug/net10.0/Listenarr.Domain.AssemblyInfo.cs
+/Users/gianni.camilleri/Solutions/personal/Listenarr/.claude/worktrees/plan-02/listenarr.domain/obj/Debug/net10.0/Listenarr.Domain.csproj.CoreCompileInputs.cache
+/Users/gianni.camilleri/Solutions/personal/Listenarr/.claude/worktrees/plan-02/listenarr.domain/obj/Debug/net10.0/Listenarr.Domain.dll
+/Users/gianni.camilleri/Solutions/personal/Listenarr/.claude/worktrees/plan-02/listenarr.domain/obj/Debug/net10.0/refint/Listenarr.Domain.dll
+/Users/gianni.camilleri/Solutions/personal/Listenarr/.claude/worktrees/plan-02/listenarr.domain/obj/Debug/net10.0/Listenarr.Domain.xml
+/Users/gianni.camilleri/Solutions/personal/Listenarr/.claude/worktrees/plan-02/listenarr.domain/obj/Debug/net10.0/Listenarr.Domain.pdb
+/Users/gianni.camilleri/Solutions/personal/Listenarr/.claude/worktrees/plan-02/listenarr.domain/obj/Debug/net10.0/ref/Listenarr.Domain.dll

@@ -1,0 +1,1767 @@
+<?xml version="1.0"?>
+<doc>
+    <assembly>
+        <name>Listenarr.Infrastructure</name>
+    </assembly>
+    <members>
+        <member name="T:Listenarr.Infrastructure.ActivityHistory.Persistence.DownloadHistoryRepository">
+            <summary>
+            Repository for event-sourced download history.
+            Provides audit trail and prevents duplicate downloads.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.ActivityHistory.Persistence.DownloadHistoryRepository.AddAsync(Listenarr.Domain.ActivityHistory.DownloadHistory,System.Threading.CancellationToken)">
+            <summary>
+            Add a new history event
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.ActivityHistory.Persistence.DownloadHistoryRepository.GetByDownloadIdAsync(System.String,System.Threading.CancellationToken)">
+            <summary>
+            Get all history events for a specific download ID (torrent hash or NZB ID)
+            Ordered by EventDate descending (most recent first)
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.ActivityHistory.Persistence.DownloadHistoryRepository.GetByAudiobookIdAsync(System.Guid,System.Threading.CancellationToken)">
+            <summary>
+            Get all history events for a specific audiobook
+            Ordered by EventDate descending (most recent first)
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.ActivityHistory.Persistence.DownloadHistoryRepository.GetLatestEventAsync(System.String,System.Threading.CancellationToken)">
+            <summary>
+            Get the most recent event for a specific download ID
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.ActivityHistory.Persistence.DownloadHistoryRepository.WasImportedAsync(System.String,System.Threading.CancellationToken)">
+            <summary>
+            Check if a download has already been imported (prevents duplicates)
+            This is a key pattern - check history before grabbing
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.ActivityHistory.Persistence.DownloadHistoryRepository.GetPendingImportsAsync(System.Threading.CancellationToken)">
+            <summary>
+            Get all downloads that have been grabbed but not yet imported
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.ActivityHistory.Persistence.DownloadHistoryRepository.GetRecentAsync(System.Int32,System.Threading.CancellationToken)">
+            <summary>
+            Get recent history (last N events)
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.ActivityHistory.Persistence.DownloadHistoryRepository.GetFailedDownloadsAsync(System.DateTime,System.Threading.CancellationToken)">
+            <summary>
+            Get failed downloads within a time window
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.ActivityHistory.Persistence.DownloadHistoryRepository.MarkAsImportedAsync(System.String,System.Threading.CancellationToken)">
+            <summary>
+            Mark a download as imported
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.ActivityHistory.Persistence.DownloadHistoryRepository.DeleteOlderThanAsync(System.DateTime,System.Threading.CancellationToken)">
+            <summary>
+            Delete old history entries (cleanup task)
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.ActivityHistory.Persistence.DownloadHistoryRepository.GetCountAsync(System.Threading.CancellationToken)">
+            <summary>
+            Get count of history entries
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.ActivityHistory.Services.DownloadHistoryService">
+            <summary>
+            Implementation of download history service.
+            Records all download events to provide idempotency and audit trail.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.ActivityHistory.Services.DownloadHistoryService.IsAlreadyImportedAsync(System.String,System.String)">
+            <summary>
+            Check if a download was already imported successfully.
+            Core idempotency check: if we have an Imported event, don't import again.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.ActivityHistory.Services.DownloadHistoryService.HasRecentGrabbedAsync(System.String,System.String,System.Int32)">
+            <summary>
+            Check if a download was recently grabbed from a source.
+            Validates that we're not re-importing an old download that reappeared.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Configuration.Paths.ApplicationPathService">
+            <summary>
+            Default implementation of <see cref="T:Listenarr.Application.Configuration.Contracts.IApplicationPathService"/> that derives all
+            well-known paths from a single content root, falling back to
+            <see cref="P:System.AppContext.BaseDirectory"/> when no explicit root is supplied.
+            All returned paths are fully qualified and normalised via <see cref="M:System.IO.Path.GetFullPath(System.String)"/>.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Infrastructure.Configuration.Paths.ApplicationPathService.ContentRootPath">
+            <inheritdoc/>
+        </member>
+        <member name="P:Listenarr.Infrastructure.Configuration.Paths.ApplicationPathService.ConfigRootPath">
+            <inheritdoc/>
+        </member>
+        <member name="P:Listenarr.Infrastructure.Configuration.Paths.ApplicationPathService.LogsRootPath">
+            <inheritdoc/>
+        </member>
+        <member name="P:Listenarr.Infrastructure.Configuration.Paths.ApplicationPathService.FileMoveLockRootPath">
+            <inheritdoc/>
+        </member>
+        <member name="P:Listenarr.Infrastructure.Configuration.Paths.ApplicationPathService.FfmpegRootPath">
+            <inheritdoc/>
+        </member>
+        <member name="P:Listenarr.Infrastructure.Configuration.Paths.ApplicationPathService.ToolsRootPath">
+            <inheritdoc/>
+        </member>
+        <member name="P:Listenarr.Infrastructure.Configuration.Paths.ApplicationPathService.DiscordBotRootPath">
+            <inheritdoc/>
+        </member>
+        <member name="P:Listenarr.Infrastructure.Configuration.Paths.ApplicationPathService.WwwRootPath">
+            <inheritdoc/>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Configuration.Paths.ApplicationPathService.#ctor(System.String)">
+            <summary>
+            Initialises a new instance of <see cref="T:Listenarr.Infrastructure.Configuration.Paths.ApplicationPathService"/>.
+            </summary>
+            <param name="contentRootPath">
+            The absolute path to use as the content root.
+            When <see langword="null"/> or whitespace, <see cref="P:System.AppContext.BaseDirectory"/> is used.
+            </param>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Configuration.Paths.ApplicationPathService.ResolveFromContentRoot(System.String[])">
+            <inheritdoc/>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Configuration.Paths.ApplicationPathService.ResolveFromConfig(System.String[])">
+            <inheritdoc/>
+        </member>
+        <member name="T:Listenarr.Infrastructure.DependencyInjection.AppServiceRegistrationExtensions">
+            <summary>
+            Compatibility composition surface for application-facing feature services.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.DependencyInjection.HostedServiceRegistrationExtensions">
+            <summary>
+            Compatibility composition surface for hosted workers.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.DependencyInjection.InfrastructureServiceRegistrationExtensions">
+            <summary>
+            Compatibility composition surface for infrastructure implementations.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.DependencyInjection.ServiceRegistrationExtensions">
+            <summary>
+            Compatibility composition surface for infrastructure HTTP clients and adapters.
+            Feature modules own the individual registrations.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.DownloadClients.Common.AdapterUtils.MapDownloadProgress(Listenarr.Domain.Downloads.Download,System.Double,System.Int64,System.String)">
+            <summary>
+            Used for old adapter implementation.
+            Returns a download updated with the given values.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.DownloadClients.Qbittorrent.QbittorrentAdapter">
+            <summary>
+            qBittorrent protocol facade.
+            Keep client-specific workflows behind this adapter so every supported
+            download client exposes the same thin IDownloadClientAdapter surface.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.DownloadClients.Qbittorrent.QbittorrentAdapter.GetImportItemAsync(Listenarr.Domain.Downloads.DownloadClientConfiguration,Listenarr.Domain.Downloads.DownloadClientItem,Listenarr.Domain.Downloads.DownloadClientItem,System.Threading.CancellationToken)">
+            <summary>
+            Get import item from DownloadClientItem.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.DownloadClients.Qbittorrent.QbittorrentAdapter.GetImportItemAsync(Listenarr.Domain.Downloads.DownloadClientConfiguration,Listenarr.Domain.Downloads.Download,Listenarr.Domain.Downloads.QueueItem,Listenarr.Domain.Downloads.QueueItem,System.Threading.CancellationToken)">
+            <summary>
+            LEGACY: Resolves the actual import item for a completed download.
+            Matches GetImportItem pattern.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.DownloadClients.Qbittorrent.QBittorrentHelpers">
+            <summary>
+            Shared helper utilities for qBittorrent operations.
+            Centralizes common functionality to eliminate code duplication across adapters and services.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.DownloadClients.Qbittorrent.QBittorrentHelpers.BuildCategoryParameter(System.Collections.Generic.Dictionary{System.String,System.Object},System.String)">
+            <summary>
+            Builds a URL parameter string for qBittorrent category filtering.
+            Extracts the category from client settings and returns a properly formatted parameter.
+            </summary>
+            <param name="settings">The client settings dictionary containing optional "category" key</param>
+            <param name="parameterPrefix">The parameter prefix ("?" for first param, "&amp;" for subsequent params)</param>
+            <returns>A URL parameter string like "?category=audiobooks" or "&amp;category=audiobooks", or empty string if no category is configured</returns>
+        </member>
+        <member name="M:Listenarr.Infrastructure.DownloadClients.Qbittorrent.QBittorrentHelpers.LogCategoryFiltering(Microsoft.Extensions.Logging.ILogger,System.String)">
+            <summary>
+            Logs information about category filtering if a category is configured.
+            Provides visibility into filtering behavior for debugging and monitoring.
+            </summary>
+            <param name="logger">The logger instance to use for logging</param>
+            <param name="category">The category value to log (can be null or empty)</param>
+        </member>
+        <member name="M:Listenarr.Infrastructure.DownloadClients.Qbittorrent.QbittorrentImportMarkerWorkflow.MarkItemAsImportedAsync(Listenarr.Domain.Downloads.DownloadClientConfiguration,System.String,System.Threading.CancellationToken)">
+            <summary>
+            Marks a torrent as imported by changing its category to the configured post-import category.
+            This allows users to differentiate imported vs active torrents in qBittorrent.
+            Mirrors Sonarr's MarkItemAsImported behavior.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.DownloadClients.Qbittorrent.QbittorrentItemFetchWorkflow.GetItemsAsync(Listenarr.Domain.Downloads.DownloadClientConfiguration,System.Threading.CancellationToken)">
+            <summary>
+            Gets all qBittorrent downloads as standardized DownloadClientItem objects.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.DownloadClients.Qbittorrent.QbittorrentSeedLimitEvaluator">
+            <summary>
+            Evaluates qBittorrent's per-torrent and inherited seed limit settings.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.DownloadClients.Qbittorrent.QbittorrentSeedLimitEvaluator.HasReachedSeedLimit(System.Double,System.Single,System.Nullable{System.Int64},System.Int64,System.Boolean,System.Single,System.Boolean,System.Int64)">
+            <summary>
+            Mirrors Sonarr's qBittorrent seed-limit behavior.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.DownloadClients.Sabnzbd.SabnzbdAdapter">
+            <summary>
+            SABnzbd protocol facade.
+            Downloader-specific queue, history, add, and import behavior lives in
+            workflows so all download clients are sliced consistently.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.DownloadClients.Transmission.TransmissionAdapter">
+            <summary>
+            Transmission protocol facade.
+            Client-specific RPC behavior lives in workflows so all download clients
+            stay uniformly sliced around the IDownloadClientAdapter contract.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.DownloadClients.Transmission.TransmissionAdapter.GetImportItemAsync(Listenarr.Domain.Downloads.DownloadClientConfiguration,Listenarr.Domain.Downloads.DownloadClientItem,Listenarr.Domain.Downloads.DownloadClientItem,System.Threading.CancellationToken)">
+            <summary>
+            Get import item from DownloadClientItem.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.DownloadClients.Transmission.TransmissionAdapter.GetImportItemAsync(Listenarr.Domain.Downloads.DownloadClientConfiguration,Listenarr.Domain.Downloads.Download,Listenarr.Domain.Downloads.QueueItem,Listenarr.Domain.Downloads.QueueItem,System.Threading.CancellationToken)">
+            <summary>
+            LEGACY: Resolves the actual import item for a completed download.
+            Queries Transmission API for downloadDir and builds the content path.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.DownloadClients.Transmission.TransmissionSeedLimitEvaluator">
+            <summary>
+            Evaluates Transmission's per-torrent and inherited seed limit settings.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.DownloadClients.Transmission.TransmissionSeedLimitEvaluator.HasReachedSeedLimit(System.Boolean,System.Boolean,System.Double,System.Int32,System.Double,System.Int32,System.Int32,System.Int64,System.Boolean,System.Double,System.Boolean,System.Int32)">
+            <summary>
+            Mirrors Sonarr's Transmission seed-limit behavior.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Downloads.Cleanup.MovedDownloadCleanupService">
+            <summary>
+            Background service that handles moved downloads to remove them from the client.
+            Runs every 10 seconds to check for moved downloads.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Downloads.Cleanup.MovedDownloadCleanupService.#ctor(Listenarr.Application.Common.Contracts.IMovedDownloadCleanupProcessor,Microsoft.Extensions.Logging.ILogger{Listenarr.Infrastructure.Downloads.Cleanup.MovedDownloadCleanupService},Listenarr.Application.Common.Contracts.IWorkerCycleRunner,Microsoft.Extensions.DependencyInjection.IServiceScopeFactory)">
+            <summary>
+            Background service that handles moved downloads to remove them from the client.
+            Runs every 10 seconds to check for moved downloads.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Downloads.Cleanup.MovedDownloadCleanupProcessor.RunCycleAsync(System.Threading.CancellationToken)">
+            <summary>
+            Processes deferred removals for downloads that have been imported (Status == Moved)
+            but couldn't be removed from the client because the torrent hadn't reached its seed limit.
+            Checks metadata CanBeRemoved flag which is updated by DownloadMonitorService on each poll.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Downloads.DirectDownload.DirectDownloadService">
+            <summary>
+            Runs the internal direct-download pipeline. DDLs are not handed to an
+            external download client, so this worker owns fetching the file before the
+            normal import job pipeline takes over.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Downloads.DirectDownload.DirectDownloadService.#ctor(Listenarr.Application.Common.Contracts.IDirectDownloadProcessor,Microsoft.Extensions.Logging.ILogger{Listenarr.Infrastructure.Downloads.DirectDownload.DirectDownloadService},Listenarr.Application.Common.Contracts.IWorkerCycleRunner)">
+            <summary>
+            Runs the internal direct-download pipeline. DDLs are not handed to an
+            external download client, so this worker owns fetching the file before the
+            normal import job pipeline takes over.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Downloads.Monitoring.DownloadMonitorService">
+            <summary>
+            Background service that monitors downloads
+            - Uses DownloadClientGateway to fetch download updates
+            - Persists updates
+            - Handles retry timings on polling failures
+            CompletedDownloadProcessor handles downloads in completed status
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Downloads.Monitoring.DownloadMonitorService.#ctor(Listenarr.Application.Common.Contracts.IDownloadMonitorProcessor,Microsoft.Extensions.Logging.ILogger{Listenarr.Infrastructure.Downloads.Monitoring.DownloadMonitorService},Listenarr.Application.Common.Contracts.IWorkerCycleRunner,Microsoft.Extensions.DependencyInjection.IServiceScopeFactory)">
+            <summary>
+            Background service that monitors downloads
+            - Uses DownloadClientGateway to fetch download updates
+            - Persists updates
+            - Handles retry timings on polling failures
+            CompletedDownloadProcessor handles downloads in completed status
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Downloads.Monitoring.DownloadMonitorProcessor.ScheduleNextClientPollOnSuccess(Listenarr.Domain.Downloads.DownloadClientConfiguration)">
+            <summary>
+            Schedule next poll for a client after a successful interaction
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Downloads.Monitoring.DownloadMonitorProcessor.ScheduleNextClientPollOnFailure(Listenarr.Domain.Downloads.DownloadClientConfiguration)">
+            <summary>
+            Schedule next poll for a client after a failure using exponential backoff
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Downloads.Monitoring.DownloadMonitorProcessor.TriggerCallbacks(Listenarr.Domain.Downloads.DownloadClientConfiguration,Listenarr.Domain.Downloads.Download,Listenarr.Domain.Downloads.Download,System.Threading.CancellationToken)">
+            <summary>
+            Compare previous and current download to trigger events
+            </summary>
+            <param name="client"></param>
+            <param name="current">Current updated download</param>
+            <param name="previous">Previous state of the download</param>
+            <param name="cancellationToken"></param>
+            <returns>True if the download has changed state</returns>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Downloads.Monitoring.DownloadMonitorProcessor.OnDownloadCompleted(Listenarr.Domain.Downloads.Download)">
+            <summary>
+            Enqueue the processing for the given job
+            </summary>
+            <param name="download">Download that was completed</param>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Downloads.Monitoring.DownloadMonitorProcessor.OnDownloadUpdated(Listenarr.Domain.Downloads.Download,System.Threading.CancellationToken)">
+            <summary>
+            Broadcast download updates
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Downloads.Processing.DownloadProcessingJobCleanupService">
+            <summary>
+            Schedules retention cleanup for terminal download-processing jobs.
+            This is intentionally separate from <see cref="T:Listenarr.Infrastructure.Downloads.Processing.DownloadProcessingJobProcessor" />:
+            import execution owns file movement and finalization, while this worker only prunes
+            old Completed/Failed job rows so the processing table does not grow unbounded.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Downloads.Processing.DownloadProcessingJobCleanupService.#ctor(Listenarr.Application.Downloads.Contracts.IDownloadProcessingJobCleanupProcessor,Listenarr.Application.Common.Contracts.IWorkerCycleRunner,Microsoft.Extensions.Logging.ILogger{Listenarr.Infrastructure.Downloads.Processing.DownloadProcessingJobCleanupService})">
+            <summary>
+            Schedules retention cleanup for terminal download-processing jobs.
+            This is intentionally separate from <see cref="T:Listenarr.Infrastructure.Downloads.Processing.DownloadProcessingJobProcessor" />:
+            import execution owns file movement and finalization, while this worker only prunes
+            old Completed/Failed job rows so the processing table does not grow unbounded.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Downloads.Processing.DownloadProcessingJobCleanupProcessor.RunCycleAsync(System.Threading.CancellationToken)">
+            <summary>
+            Runs one cleanup cycle. The processor resolves the scoped application service per cycle
+            so the hosted service remains a scheduling adapter and the application service owns the
+            retention policy. Broad exceptions are not caught here because <see cref="T:Listenarr.Application.Common.Contracts.IWorkerCycleRunner" />
+            owns non-fatal failure logging/metrics and will retry on the next interval.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Downloads.Processing.DownloadProcessingJobProcessor">
+            <summary>
+            Process the download processing jobs queued
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Downloads.Processing.DownloadProcessingJobProcessor.#ctor(Microsoft.Extensions.DependencyInjection.IServiceScopeFactory,Microsoft.Extensions.Logging.ILogger{Listenarr.Infrastructure.Downloads.Processing.DownloadProcessingJobProcessor},Listenarr.Application.SystemDiagnostics.Contracts.IAppMetricsService,Listenarr.Application.Audiobooks.Contracts.IScanQueueService,Listenarr.Application.Common.Contracts.ILibraryFilesystemReadiness)">
+            <summary>
+            Process the download processing jobs queued
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Downloads.Processing.DownloadProcessingJobProcessor.ProcessJobAsync(Listenarr.Domain.Downloads.DownloadProcessingJob,System.Threading.CancellationToken)">
+            <summary>
+            Make sure the job is consistent, recover all related files and 
+            send them for processing to IDownloadImportService
+            </summary>
+            <param name="job"></param>
+            <param name="cancellationToken"></param>
+            <returns></returns>
+            <exception cref="T:Listenarr.Domain.Downloads.Exceptions.DownloadProcessingException"></exception>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Downloads.Queue.QueueMonitorService">
+            <summary>
+            Background service that polls external download client queues and pushes updates via SignalR
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Downloads.Queue.QueueMonitorService.#ctor(Listenarr.Application.Common.Contracts.IQueueMonitorProcessor,Microsoft.Extensions.Logging.ILogger{Listenarr.Infrastructure.Downloads.Queue.QueueMonitorService},Listenarr.Application.SystemDiagnostics.Contracts.IAppMetricsService)">
+            <summary>
+            Background service that polls external download client queues and pushes updates via SignalR
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Ffmpeg.Installation.FfmpegInstallBackgroundService">
+            <summary>
+            Background service that ensures ffprobe is installed without blocking application startup.
+            It will attempt installation once and broadcast a SignalR message when finished.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Ffmpeg.Installation.FfmpegInstallBackgroundService.#ctor(Listenarr.Application.Common.Contracts.IFfmpegInstallProcessor,Microsoft.AspNetCore.SignalR.IHubContext{Listenarr.Infrastructure.Realtime.Hubs.DownloadHub},Microsoft.Extensions.Logging.ILogger{Listenarr.Infrastructure.Ffmpeg.Installation.FfmpegInstallBackgroundService})">
+            <summary>
+            Background service that ensures ffprobe is installed without blocking application startup.
+            It will attempt installation once and broadcast a SignalR message when finished.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Ffmpeg.Installation.FfmpegService.GetFfprobePathAsync">
+            <summary>
+            Return the ffprobe path if it exists in the configured bundled directory. This method
+            does NOT attempt to download or install ffprobe.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Ffmpeg.Installation.FfmpegService.FindFfprobeOnPath">
+            <summary>
+            Locates ffprobe on the process PATH. Distribution packages and container base
+            images install it there, and without this fallback a working ffprobe is ignored
+            whenever the bundled download has not run.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Ffmpeg.Installation.FfmpegService.EnsureFfprobeInstalledAsync">
+            <summary>
+            Ensure ffprobe is installed into the bundled directory. This performs the download
+            and extraction flow when no bundled binary exists. Intended to be called once at startup.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Images.Cache.ImageCacheService.DownloadAndCacheImageAsync(System.String,System.String)">
+            <summary>
+            Downloads an image from a URL and caches it temporarily
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Images.Cache.ImageCacheService.MoveToLibraryStorageAsync(System.String,System.String)">
+            <summary>
+            Moves an image from temp cache to permanent library storage.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Images.Cache.ImageCacheService.MoveToAuthorLibraryStorageAsync(System.String,System.String,System.Boolean)">
+            <summary>
+            Moves an image from temp cache to permanent authors storage
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Images.Cache.ImageCacheService.GetCachedImagePathAsync(System.String)">
+            <summary>
+            Gets the cached image path if it exists
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Images.Cache.ImageCacheService.ClearTempCacheAsync">
+            <summary>
+            Clears all temporary cached images
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Images.Jobs.ImageCacheCleanupService">
+            <summary>
+            Background service that runs daily to clean up temporary image cache
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Images.Jobs.ImageCacheCleanupService.#ctor(Microsoft.Extensions.Logging.ILogger{Listenarr.Infrastructure.Images.Jobs.ImageCacheCleanupService},Listenarr.Application.Common.Contracts.IImageCacheCleanupProcessor,Listenarr.Application.Common.Contracts.IWorkerCycleRunner,System.TimeProvider)">
+            <summary>
+            Background service that runs daily to clean up temporary image cache
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Library.Scanning.UnmatchedScanProcessor.ReadEmbeddedTagsForFilesAsync(System.Collections.Generic.IEnumerable{System.String},System.String,Listenarr.Domain.Common.FileSystemPathSemantics,System.Collections.Generic.IReadOnlyDictionary{System.String,System.String},System.Threading.CancellationToken)">
+            <summary>
+            Reads embedded tags for a set of files, counting probe outcomes so the job can
+            report how much of the library it could actually read.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Library.Scanning.UnmatchedScanProcessor.ToExpectedPhysicalIdentity(System.String)">
+            <summary>
+            Enumeration records a sentinel instead of a real object identity when the
+            filesystem cannot prove generations (SMB and NFS typically cannot). The
+            sentinel is not an identity to verify against, so it becomes "no expectation";
+            the pinned open and the visible-path check still apply.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Library.Scanning.UnmatchedScanProcessor.StripParentheticalSuffix(System.String)">
+            <summary>
+            Normalized form of a title with one trailing parenthesised qualifier removed,
+            so "Elantris (Unabridged)" can still meet "Elantris". Returns empty when there
+            is no such suffix, which keeps the tolerance bounded to that one shape.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Library.Scanning.UnmatchedScanProcessor.TitleKeysMatch(Listenarr.Infrastructure.Library.Scanning.UnmatchedScanProcessor.GroupCandidate,Listenarr.Infrastructure.Library.Scanning.UnmatchedScanProcessor.GroupCandidate)">
+            <summary>
+            Exact normalized equality, plus the single bounded tolerance of a trailing
+            parenthesised qualifier. Substring containment used to be the test, which
+            merged "Wheel of Time 1" into "Wheel of Time 11".
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Library.Scanning.UnmatchedScanProcessor.CompareAuthors(System.String,System.String)">
+            <summary>
+            A blank author is unknown, not compatible. Callers that used to read "true"
+            here treated "no information" as "same author".
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Library.Scanning.UnmatchedScanProcessor.IsSinglePartedBookDirectory(System.Collections.Generic.IReadOnlyCollection{System.String})">
+            <summary>
+            True when every filename in the directory reads as one part of a single
+            ordered work: either they all carry a leading track number, or they all share
+            one stem and differ only by a trailing number. Single-file container formats
+            are excluded from the second rule, because "Mistborn 1.m4b" beside
+            "Mistborn 2.m4b" is a series sitting in one folder, not one book in two parts.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Library.Scanning.UnmatchedScanProcessor.ExtractTitleStem(System.String,System.String)">
+            <summary>
+            Extracts a normalized title stem from a filename for grouping purposes.
+            Strips leading track numbers, trailing Part/CD/Disc numbers, year and
+            series decorations in brackets. Files that resolve to the same stem are
+            treated as parts of the same audiobook. Returns the folder name as fallback
+            when the stem would otherwise be empty (for example purely numeric filenames).
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Library.Scanning.UnmatchedScanProcessor.ResolveBookFolder(System.String,System.String,Listenarr.Domain.Common.FileSystemPathSemantics)">
+            <summary>
+            The book folder for a file: its parent directory, with any trailing disc
+            subfolders (CD1, Disc 02, Part_3) collapsed away so the discs of one book
+            group together instead of becoming one book each.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Library.Scanning.UnmatchedScanProcessor.SelectRepresentative(System.Collections.Generic.IReadOnlyList{System.String},System.Collections.Generic.IReadOnlyDictionary{System.String,System.Int64},System.Collections.Generic.IReadOnlyDictionary{System.String,Listenarr.Infrastructure.Metadata.Parsing.PathParsedMetadata})">
+            <summary>
+            Picks the file that best represents a group: the largest one, falling back to
+            the first file whose tags carried a title, then to the first file. Every branch
+            is a total order over the group, so the choice does not move between scans.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.ListenArrDesignTimeDbContextFactory">
+            <summary>
+            Design-time factory used by EF tools to create ListenArrDbContext without relying on the application's DI.
+            Uses a local SQLite file under the repo (listenarr.api/config/database/listenarr.db) by default.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Infrastructure.Metadata.Parsing.PathParsedMetadata.DurationSeconds">
+            <summary>
+            Total runtime in seconds when it could be read from the container.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Infrastructure.Metadata.Parsing.PathParsedMetadata.ParsedFromPattern">
+            <summary>
+            True when the strict "{Year} - {Title}" folder pattern matched. False means
+            the values came from the plain folder-name fallback.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Metadata.Parsing.EmbeddedTagReadResult">
+            <summary>
+            Outcome of an ffprobe tag read. Distinguishes "probed, no tags" from
+            "the probe itself failed" so a caller can report the difference instead of
+            treating an unreadable file as an untagged one.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Metadata.Parsing.PathMetadataParser">
+            <summary>
+            Parses audiobook metadata from a folder path structure of the form:
+              {Root}/{Author}/{Series}/{Year} - {Title} [{Series} {Part}]/file.m4b
+            or (standalone, no series folder):
+              {Root}/{Author}/{Year} - {Title}/file.m4b
+            Also reads desc.txt (description) and reader.txt (narrator) sidecar files.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Metadata.Parsing.PathMetadataParser.ReadEmbeddedTagsAsync(System.String,System.String,System.Threading.CancellationToken)">
+            <summary>
+            Reads embedded audiobook tags from an M4B/MP4/MP3 file via ffprobe.
+            Returns a PathParsedMetadata with only the fields found in the embedded tags.
+            Non-tag fields (CoverPath) are not populated by this method.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Metadata.Parsing.PathMetadataParser.GetTag(System.Text.Json.JsonElement,System.String[])">
+            <summary>
+            Looks a tag up by name, case-insensitively. Containers disagree about tag
+            casing (MP4 writes "album", Matroska writes "ALBUM"), so an ordinal lookup
+            silently loses the tag on half the files in a library.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Metadata.Providers.Audnexus.AudnexusService">
+            <summary>
+            Service for fetching audiobook metadata from Audnexus API
+            API Documentation: https://audnex.us/
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Metadata.Providers.Audnexus.AudnexusService.GetBookMetadataAsync(System.String,System.String,System.Boolean,System.Boolean)">
+            <summary>
+            Fetches audiobook metadata from Audnexus by ASIN
+            </summary>
+            <param name="asin">The Amazon/Audible ASIN</param>
+            <param name="region">The region code (default: us)</param>
+            <param name="seedAuthors">Whether to seed authors of book (default: true)</param>
+            <param name="update">Have server check for updated data upstream (default: false)</param>
+            <returns>Audiobook metadata from Audnexus</returns>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Metadata.Providers.Audnexus.AudnexusService.SearchAuthorsAsync(System.String,System.String)">
+            <summary>
+            Search for authors on Audnexus
+            </summary>
+            <param name="name">Author name to search</param>
+            <param name="region">The region code (default: us)</param>
+            <returns>Search results from Audnexus</returns>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Metadata.Providers.Audnexus.AudnexusService.GetAuthorAsync(System.String,System.String,System.Boolean)">
+            <summary>
+            Get author details from Audnexus by ASIN
+            </summary>
+            <param name="asin">The author ASIN</param>
+            <param name="region">The region code (default: us)</param>
+            <param name="update">Have server check for updated data upstream (default: false)</param>
+            <returns>Author details from Audnexus</returns>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Metadata.Providers.Audnexus.AudnexusService.GetChaptersAsync(System.String,System.String,System.Boolean)">
+            <summary>
+            Get chapter information for a book from Audnexus
+            </summary>
+            <param name="asin">The book ASIN</param>
+            <param name="region">The region code (default: us)</param>
+            <param name="update">Have server check for updated data upstream (default: false)</param>
+            <returns>Chapter information from Audnexus</returns>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Notifications.Delivery.NotificationService">
+            <summary>
+            Service for sending webhook notifications.
+            Refactored to delegate payload construction and attachment handling to NotificationPayloadBuilder.
+            Provides static compatibility shims used by tests.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Notifications.Delivery.NotificationService.SendNotificationAsync(System.String,System.Object,System.String,System.Collections.Generic.List{System.String})">
+            <summary>
+            Sends a notification to the webhook URL if configured.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Configurations.ApplicationSettingsConfiguration">
+            <summary>
+            EF mapping for ApplicationSettings extracted from ListenArrDbContext.
+            Handles pipe-delimited list conversions and JSON-serialized complex properties.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Configurations.AudiobookConfiguration">
+            <summary>
+            EF mapping for Audiobook entity extracted from ListenArrDbContext.
+            Keeps conversions / comparers and relationships colocated for easier testing and reuse.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.FileRegistrationRecoveryService">
+            <summary>
+            Resumes source retirement for Move publications after the destination generation
+            and audiobook ownership were already committed. These journals are deliberately
+            separate from organize/rename recovery because they do not own an AudiobookFileId.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.FileRegistrationRecoveryService.#ctor(Microsoft.EntityFrameworkCore.IDbContextFactory{Listenarr.Infrastructure.Persistence.ListenArrDbContext},Listenarr.Application.Downloads.Contracts.IFileMover,System.TimeProvider,Microsoft.Extensions.Logging.ILogger{Listenarr.Infrastructure.Persistence.FileRegistrationRecoveryService})">
+            <summary>
+            Resumes source retirement for Move publications after the destination generation
+            and audiobook ownership were already committed. These journals are deliberately
+            separate from organize/rename recovery because they do not own an AudiobookFileId.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.FileRenameCommitStore">
+            <summary>
+            Commits tracked audiobook path changes and the terminal state of their
+            owner-bound rename journals through the same scoped DbContext.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.FileRenameCommitStore.#ctor(Listenarr.Infrastructure.Persistence.ListenArrDbContext,System.TimeProvider)">
+            <summary>
+            Commits tracked audiobook path changes and the terminal state of their
+            owner-bound rename journals through the same scoped DbContext.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.FileRenameRecoveryReconciler">
+            <summary>
+            Reconciles generation-fenced organize/rename and companion-file move journals
+            before ordinary file-identity startup reconciliation. Companion journals have no
+            audiobook-file metadata rewrite; reaching Completed is their terminal owner state.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.FileRenameRecoveryReconciler.#ctor(Microsoft.EntityFrameworkCore.IDbContextFactory{Listenarr.Infrastructure.Persistence.ListenArrDbContext},Listenarr.Application.Downloads.Contracts.IFileMover,Listenarr.Application.Audiobooks.Contracts.IAudiobookFilePathIdentityResolver,Listenarr.Application.Common.Contracts.IFileSystemSemanticsResolver,System.TimeProvider,Microsoft.Extensions.Logging.ILogger{Listenarr.Infrastructure.Persistence.FileRenameRecoveryReconciler})">
+            <summary>
+            Reconciles generation-fenced organize/rename and companion-file move journals
+            before ordinary file-identity startup reconciliation. Companion journals have no
+            audiobook-file metadata rewrite; reaching Completed is their terminal owner state.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddAudiobookMonitoringAndFileTracking">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddAudiobookMonitoringAndFileTracking.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddAudiobookMonitoringAndFileTracking.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.InitialCreate">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.InitialCreate.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.InitialCreate.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.InitialCreate.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddCompletedFileActionToApplicationSettings">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddCompletedFileActionToApplicationSettings.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddCompletedFileActionToApplicationSettings.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddCompletedFileActionToApplicationSettings.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddMetadataToDownloads">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMetadataToDownloads.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMetadataToDownloads.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMetadataToDownloads.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddEnhancedDownloadMetadata">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddEnhancedDownloadMetadata.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddEnhancedDownloadMetadata.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddEnhancedDownloadMetadata.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddDownloadProcessingQueue">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddDownloadProcessingQueue.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddDownloadProcessingQueue.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddDownloadProcessingQueue.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddBasePathToAudiobook">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddBasePathToAudiobook.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddBasePathToAudiobook.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddBasePathToAudiobook.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddShowCompletedExternalDownloadsToApplicationSettings">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddShowCompletedExternalDownloadsToApplicationSettings.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddShowCompletedExternalDownloadsToApplicationSettings.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddShowCompletedExternalDownloadsToApplicationSettings.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddNotificationSentToHistory">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddNotificationSentToHistory.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddNotificationSentToHistory.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddNotificationSentToHistory.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddDefaultMetadataSources">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddDefaultMetadataSources.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddDefaultMetadataSources.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddDefaultMetadataSources.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddPerformanceIndexes">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddPerformanceIndexes.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddPerformanceIndexes.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddPerformanceIndexes.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddWebhooksToApplicationSettings">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddWebhooksToApplicationSettings.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddWebhooksToApplicationSettings.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddWebhooksToApplicationSettings.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddDiscordSettingsToApplicationSettings">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddDiscordSettingsToApplicationSettings.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddDiscordSettingsToApplicationSettings.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddDiscordSettingsToApplicationSettings.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddMissingApplicationSettingsColumns_20251116193800">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMissingApplicationSettingsColumns_20251116193800.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMissingApplicationSettingsColumns_20251116193800.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddMissingApplicationSettingsColumns">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMissingApplicationSettingsColumns.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMissingApplicationSettingsColumns.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMissingApplicationSettingsColumns.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddMissingApplicationSettingsColumnsClean">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMissingApplicationSettingsColumnsClean.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMissingApplicationSettingsColumnsClean.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMissingApplicationSettingsColumnsClean.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddMissingApplicationSettingsColumns_Authoritative_20251116202412">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMissingApplicationSettingsColumns_Authoritative_20251116202412.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMissingApplicationSettingsColumns_Authoritative_20251116202412.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMissingApplicationSettingsColumns_Authoritative_20251116202412.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddMissingApplicationSettingsColumns_Final">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMissingApplicationSettingsColumns_Final.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMissingApplicationSettingsColumns_Final.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMissingApplicationSettingsColumns_Final.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddOpenLibraryId">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddOpenLibraryId.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddOpenLibraryId.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddOpenLibraryId.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddSearchSettingsToApplicationSettings_20251119170500">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddSearchSettingsToApplicationSettings_20251119170500.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddSearchSettingsToApplicationSettings_20251119170500.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddSearchSettingsToApplicationSettings">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddSearchSettingsToApplicationSettings.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddSearchSettingsToApplicationSettings.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddSearchSettingsToApplicationSettings.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddOpenLibrarySettingsToApplicationSettings">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddOpenLibrarySettingsToApplicationSettings.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddOpenLibrarySettingsToApplicationSettings.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddOpenLibrarySettingsToApplicationSettings.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddDefaultSearchSettingsToApplicationSettings">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddDefaultSearchSettingsToApplicationSettings.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddDefaultSearchSettingsToApplicationSettings.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddDefaultSearchSettingsToApplicationSettings.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddMoveJobs">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMoveJobs.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMoveJobs.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMoveJobs.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMoveJobSourcePath.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddDownloadFinalizationSettingsToApplicationSettings">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddDownloadFinalizationSettingsToApplicationSettings.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddDownloadFinalizationSettingsToApplicationSettings.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.ConvertLegacyDelimitedToJsonArraysMigrationColumns">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.ConvertLegacyDelimitedToJsonArraysMigrationColumns.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.ConvertLegacyDelimitedToJsonArraysMigrationColumns.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddAuthorAsins">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddAuthorAsins.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddAuthorAsins.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddAuthorAsins.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddRootFolders">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddRootFolders.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddRootFolders.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddRootFolders.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddRemoveCompletedDownloadsToClients">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddRemoveCompletedDownloadsToClients.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddRemoveCompletedDownloadsToClients.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddRemoveCompletedDownloadsToClients.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddMinimumScoreToQualityProfile">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMinimumScoreToQualityProfile.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMinimumScoreToQualityProfile.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMinimumScoreToQualityProfile.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddCustomGroupNamesToQualityProfile">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddCustomGroupNamesToQualityProfile.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddCustomGroupNamesToQualityProfile.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddCustomGroupNamesToQualityProfile.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.QualityProfileCustomGroupNames">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.QualityProfileCustomGroupNames.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.QualityProfileCustomGroupNames.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.RemovePreferUsDomainFromApplicationSettings">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.RemovePreferUsDomainFromApplicationSettings.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.RemovePreferUsDomainFromApplicationSettings.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.RemovePreferUsDomainFromApplicationSettings.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddPublishedDateToAudiobook">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddPublishedDateToAudiobook.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddPublishedDateToAudiobook.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddPublishedDateToAudiobook.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddFolderNamingPatternToApplicationSettings">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddFolderNamingPatternToApplicationSettings.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddFolderNamingPatternToApplicationSettings.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddMultiFileNamingPatternToApplicationSettings">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMultiFileNamingPatternToApplicationSettings.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMultiFileNamingPatternToApplicationSettings.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddDownloadHistory">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddDownloadHistory.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddDownloadHistory.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddDownloadHistory.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddDownloadErrorTrackingFields">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddDownloadErrorTrackingFields.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddDownloadErrorTrackingFields.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddDownloadErrorTrackingFields.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddFailedDownloadHandlingToApplicationSettings">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddFailedDownloadHandlingToApplicationSettings.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddFailedDownloadHandlingToApplicationSettings.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddPersistentUserSessions">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddPersistentUserSessions.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddPersistentUserSessions.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddPersistentUserSessions.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddUnmatchedScanConcurrency">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddUnmatchedScanConcurrency.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddUnmatchedScanConcurrency.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddUnmatchedScanConcurrency.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddImportBlacklistExtensionsToApplicationSettings">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddImportBlacklistExtensionsToApplicationSettings.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddImportBlacklistExtensionsToApplicationSettings.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddSeriesCacheEntries">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddSeriesCacheEntries.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddSeriesCacheEntries.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddSeriesCacheEntries.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddMonitoredSeries">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMonitoredSeries.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMonitoredSeries.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMonitoredSeries.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddProwlarrImportSettingsToApplicationSettings">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddProwlarrImportSettingsToApplicationSettings.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddProwlarrImportSettingsToApplicationSettings.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddProwlarrImportSettingsToApplicationSettings.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddProwlarrTagFilterToApplicationSettings">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddProwlarrTagFilterToApplicationSettings.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddProwlarrTagFilterToApplicationSettings.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddProwlarrTagFilterToApplicationSettings.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddAudiobookEdition">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddAudiobookEdition.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddAudiobookEdition.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddAudiobookEdition.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddAudiobookSeriesMemberships">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddAudiobookSeriesMemberships.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddAudiobookSeriesMemberships.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddAudiobookSeriesMemberships.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.Test">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.Test.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.Test.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.Test.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddUnifiedActionHistory">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddUnifiedActionHistory.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddUnifiedActionHistory.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddUnifiedActionHistory.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddHistoryExternalAudiobookId">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddHistoryExternalAudiobookId.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddHistoryExternalAudiobookId.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddHistoryExternalAudiobookId.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddActiveMoveJobDeduplication">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddActiveMoveJobDeduplication.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddActiveMoveJobDeduplication.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddActiveMoveJobDeduplication.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddActiveImportJobDeduplication">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddActiveImportJobDeduplication.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddActiveImportJobDeduplication.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddActiveImportJobDeduplication.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddActiveDownloadDeduplication">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddActiveDownloadDeduplication.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddActiveDownloadDeduplication.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddActiveDownloadDeduplication.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddApplicationSettingsConcurrency">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddApplicationSettingsConcurrency.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddApplicationSettingsConcurrency.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddApplicationSettingsConcurrency.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddProcessExecutionLogs">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddProcessExecutionLogs.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddProcessExecutionLogs.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddProcessExecutionLogs.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddDurableFilesystemRecovery">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddDurableFilesystemRecovery.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddDurableFilesystemRecovery.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddDurableFilesystemRecovery.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddMoveJobRelocationForeignKey">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMoveJobRelocationForeignKey.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMoveJobRelocationForeignKey.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddMoveJobRelocationForeignKey.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddFileMutationParentGenerationProofs">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddFileMutationParentGenerationProofs.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddFileMutationParentGenerationProofs.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddFileMutationParentGenerationProofs.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddCompatibilityFilePublication">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddCompatibilityFilePublication.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddCompatibilityFilePublication.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddCompatibilityFilePublication.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AddWeakStorageVerifiedCleanup">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddWeakStorageVerifiedCleanup.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddWeakStorageVerifiedCleanup.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AddWeakStorageVerifiedCleanup.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AutoSync.SyncModelToCurrent">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AutoSync.SyncModelToCurrent.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AutoSync.SyncModelToCurrent.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AutoSync.SyncModelToCurrent.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.Migrations.AutoSync.AddAudiobookExternalIdentifiers">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AutoSync.AddAudiobookExternalIdentifiers.Up(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AutoSync.AddAudiobookExternalIdentifiers.Down(Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.Migrations.AutoSync.AddAudiobookExternalIdentifiers.BuildTargetModel(Microsoft.EntityFrameworkCore.ModelBuilder)">
+            <inheritdoc />
+        </member>
+        <member name="T:Listenarr.Infrastructure.Persistence.StartupDbNormalizer">
+            <summary>
+            Runs once at startup to idempotently normalize legacy JSON-backed TEXT columns
+            so that collection properties are stored as JSON arrays (not primitive roots).
+            This is safe to run repeatedly and will not modify already-correct rows.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Persistence.StartupDbNormalizer.#ctor(System.IServiceProvider,Listenarr.Infrastructure.Persistence.LibraryFilesystemReadiness,Microsoft.Extensions.Logging.ILogger{Listenarr.Infrastructure.Persistence.StartupDbNormalizer})">
+            <summary>
+            Runs once at startup to idempotently normalize legacy JSON-backed TEXT columns
+            so that collection properties are stored as JSON arrays (not primitive roots).
+            This is safe to run repeatedly and will not modify already-correct rows.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Realtime.Hubs.DownloadHub">
+            <summary>
+            SignalR hub for real-time download progress updates
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Realtime.Hubs.DownloadHub.#ctor(Microsoft.Extensions.Logging.ILogger{Listenarr.Infrastructure.Realtime.Hubs.DownloadHub},Listenarr.Application.Realtime.Contracts.IDownloadPushService)">
+            <summary>
+            SignalR hub for real-time download progress updates
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Realtime.Hubs.DownloadHub.RequestDownloadsUpdate">
+            <summary>
+            Client can request current downloads status
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Realtime.Hubs.DownloadHub.PushDownloadUpdate(Listenarr.Domain.Downloads.Download)">
+            <summary>
+            Client pushes a download update to the server. The server will broadcast
+            to other clients and cache the push so the poller avoids re-broadcasting.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Realtime.Hubs.LogHub">
+            <summary>
+            SignalR hub for real-time system log broadcasting
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Realtime.Hubs.LogHub.RequestLogs">
+            <summary>
+            Client can request historical logs
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Realtime.Hubs.SettingsHub">
+            <summary>
+            SignalR hub for real-time settings updates
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Realtime.Hubs.SettingsHub.RequestSettings">
+            <summary>
+            Client can request current settings
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Realtime.Logging.SignalRLogSink">
+            <summary>
+            Custom Serilog sink to broadcast log messages via SignalR in real-time
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Search.Providers.InternetArchive.InternetArchiveRepresentationPlanner.LanguageNameRegex">
+            <remarks>
+            Pattern:<br/>
+            <code>\\b(?:English|French|German|Spanish|Dutch|Français|Deutsch|Español|Nederlands)\\b</code><br/>
+            Options:<br/>
+            <code>RegexOptions.IgnoreCase</code><br/>
+            Explanation:<br/>
+            <code>
+            ○ Match if at a word boundary.<br/>
+            ○ Match with 9 alternative expressions.<br/>
+                ○ Match a sequence of expressions.<br/>
+                    ○ Match a character in the set [Ee].<br/>
+                    ○ Match a character in the set [Nn].<br/>
+                    ○ Match a character in the set [Gg].<br/>
+                    ○ Match a character in the set [Ll].<br/>
+                    ○ Match a character in the set [Ii].<br/>
+                    ○ Match a character in the set [Ss].<br/>
+                    ○ Match a character in the set [Hh].<br/>
+                ○ Match a sequence of expressions.<br/>
+                    ○ Match a character in the set [Ff].<br/>
+                    ○ Match a character in the set [Rr].<br/>
+                    ○ Match a character in the set [Ee].<br/>
+                    ○ Match a character in the set [Nn].<br/>
+                    ○ Match a character in the set [Cc].<br/>
+                    ○ Match a character in the set [Hh].<br/>
+                ○ Match a sequence of expressions.<br/>
+                    ○ Match a character in the set [Gg].<br/>
+                    ○ Match a character in the set [Ee].<br/>
+                    ○ Match a character in the set [Rr].<br/>
+                    ○ Match a character in the set [Mm].<br/>
+                    ○ Match a character in the set [Aa].<br/>
+                    ○ Match a character in the set [Nn].<br/>
+                ○ Match a sequence of expressions.<br/>
+                    ○ Match a character in the set [Ss].<br/>
+                    ○ Match a character in the set [Pp].<br/>
+                    ○ Match a character in the set [Aa].<br/>
+                    ○ Match a character in the set [Nn].<br/>
+                    ○ Match a character in the set [Ii].<br/>
+                    ○ Match a character in the set [Ss].<br/>
+                    ○ Match a character in the set [Hh].<br/>
+                ○ Match a sequence of expressions.<br/>
+                    ○ Match a character in the set [Dd].<br/>
+                    ○ Match a character in the set [Uu].<br/>
+                    ○ Match a character in the set [Tt].<br/>
+                    ○ Match a character in the set [Cc].<br/>
+                    ○ Match a character in the set [Hh].<br/>
+                ○ Match a sequence of expressions.<br/>
+                    ○ Match a character in the set [Ff].<br/>
+                    ○ Match a character in the set [Rr].<br/>
+                    ○ Match a character in the set [Aa].<br/>
+                    ○ Match a character in the set [Nn].<br/>
+                    ○ Match a character in the set [\u00C7\u00E7].<br/>
+                    ○ Match a character in the set [Aa].<br/>
+                    ○ Match a character in the set [Ii].<br/>
+                    ○ Match a character in the set [Ss].<br/>
+                ○ Match a sequence of expressions.<br/>
+                    ○ Match a character in the set [Dd].<br/>
+                    ○ Match a character in the set [Ee].<br/>
+                    ○ Match a character in the set [Uu].<br/>
+                    ○ Match a character in the set [Tt].<br/>
+                    ○ Match a character in the set [Ss].<br/>
+                    ○ Match a character in the set [Cc].<br/>
+                    ○ Match a character in the set [Hh].<br/>
+                ○ Match a sequence of expressions.<br/>
+                    ○ Match a character in the set [Ee].<br/>
+                    ○ Match a character in the set [Ss].<br/>
+                    ○ Match a character in the set [Pp].<br/>
+                    ○ Match a character in the set [Aa].<br/>
+                    ○ Match a character in the set [\u00D1\u00F1].<br/>
+                    ○ Match a character in the set [Oo].<br/>
+                    ○ Match a character in the set [Ll].<br/>
+                ○ Match a sequence of expressions.<br/>
+                    ○ Match a character in the set [Nn].<br/>
+                    ○ Match a character in the set [Ee].<br/>
+                    ○ Match a character in the set [Dd].<br/>
+                    ○ Match a character in the set [Ee].<br/>
+                    ○ Match a character in the set [Rr].<br/>
+                    ○ Match a character in the set [Ll].<br/>
+                    ○ Match a character in the set [Aa].<br/>
+                    ○ Match a character in the set [Nn].<br/>
+                    ○ Match a character in the set [Dd].<br/>
+                    ○ Match a character in the set [Ss].<br/>
+            ○ Match if at a word boundary.<br/>
+            </code>
+            </remarks>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Search.Providers.InternetArchive.InternetArchiveSearchProvider">
+            <summary>
+            Search provider for Internet Archive (archive.org)
+            Searches public domain audiobooks from collections like LibriVox
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Search.Providers.InternetArchive.InternetArchiveSearchQueryPlanner.CollectionRegex">
+            <remarks>
+            Pattern:<br/>
+            <code>^[A-Za-z0-9_-]+$</code><br/>
+            Explanation:<br/>
+            <code>
+            ○ Match if at the beginning of the string.<br/>
+            ○ Match a character in the set [\-0-9A-Z_a-z] atomically at least once.<br/>
+            ○ Match if at the end of the string or if before an ending newline.<br/>
+            </code>
+            </remarks>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Search.Providers.InternetArchive.InternetArchiveSearchQueryPlanner.WhitespaceRegex">
+            <remarks>
+            Pattern:<br/>
+            <code>\\s+</code><br/>
+            Explanation:<br/>
+            <code>
+            ○ Match a whitespace character atomically at least once.<br/>
+            </code>
+            </remarks>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Search.Providers.MyAnonamouse.MyAnonamouseSearchProvider">
+            <summary>
+            Search provider for MyAnonamouse private tracker.
+            Handles cookie-based authentication, JSON API responses, and optional per-result enrichment.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Search.Providers.Torznab.TorznabNewznabSearchProvider">
+            <summary>
+            Search provider for Torznab and Newznab compatible indexers.
+            Supports both torrent and usenet indexers using the standard Torznab/Newznab XML API.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.SystemDiagnostics.Storage.DiskSpaceProbe">
+            <summary>
+            Measures disk space for a path, using the Windows native <c>GetDiskFreeSpaceEx</c>
+            call (which handles drive paths, mounted-folder junctions, and UNC/NAS shares) and
+            falling back to <see cref="T:System.IO.DriveInfo"/> on Unix-like systems.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Torrents.ITorrentFileDownloader">
+            <summary>
+            Shared helper that pre-downloads .torrent files from HTTP(S) URLs,
+            manually following redirects. This avoids relying on a download client's
+            built-in HTTP client, which may not handle redirects from indexers
+            (e.g. Prowlarr returning 301).
+            </summary>
+        </member>
+        <member name="M:Listenarr.Infrastructure.Torrents.ITorrentFileDownloader.DownloadAsync(System.String,System.Threading.CancellationToken)">
+            <summary>
+            Downloads a .torrent file from the given URL, following up to 10 redirects.
+            If the indexer redirects to a magnet link, the result will contain the magnet URI.
+            Returns an empty result if the download fails.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Infrastructure.Torrents.TorrentDownloadResult">
+            <summary>
+            Result of a torrent file pre-download attempt. Either contains raw .torrent bytes,
+            a magnet URI that the indexer redirected to, or nothing (failure).
+            </summary>
+        </member>
+        <member name="P:Listenarr.Infrastructure.Torrents.TorrentDownloadResult.TorrentBytes">
+            <summary>Raw .torrent file bytes (non-null when download succeeded).</summary>
+        </member>
+        <member name="P:Listenarr.Infrastructure.Torrents.TorrentDownloadResult.MagnetUri">
+            <summary>Magnet URI discovered via redirect (non-null when indexer redirects to magnet).</summary>
+        </member>
+        <member name="P:Listenarr.Infrastructure.Torrents.TorrentDownloadResult.FailureReason">
+            <summary>Sanitized explanation when neither torrent bytes nor a magnet could be obtained.</summary>
+        </member>
+        <member name="T:System.Text.RegularExpressions.Generated.LanguageNameRegex_0">
+            <summary>Custom <see cref="T:System.Text.RegularExpressions.Regex"/>-derived type for the LanguageNameRegex method.</summary>
+        </member>
+        <member name="F:System.Text.RegularExpressions.Generated.LanguageNameRegex_0.Instance">
+            <summary>Cached, thread-safe singleton instance.</summary>
+        </member>
+        <member name="M:System.Text.RegularExpressions.Generated.LanguageNameRegex_0.#ctor">
+            <summary>Initializes the instance.</summary>
+        </member>
+        <member name="T:System.Text.RegularExpressions.Generated.LanguageNameRegex_0.RunnerFactory">
+            <summary>Provides a factory for creating <see cref="T:System.Text.RegularExpressions.RegexRunner"/> instances to be used by methods on <see cref="T:System.Text.RegularExpressions.Regex"/>.</summary>
+        </member>
+        <member name="M:System.Text.RegularExpressions.Generated.LanguageNameRegex_0.RunnerFactory.CreateInstance">
+            <summary>Creates an instance of a <see cref="T:System.Text.RegularExpressions.RegexRunner"/> used by methods on <see cref="T:System.Text.RegularExpressions.Regex"/>.</summary>
+        </member>
+        <member name="T:System.Text.RegularExpressions.Generated.LanguageNameRegex_0.RunnerFactory.Runner">
+            <summary>Provides the runner that contains the custom logic implementing the specified regular expression.</summary>
+        </member>
+        <member name="M:System.Text.RegularExpressions.Generated.LanguageNameRegex_0.RunnerFactory.Runner.Scan(System.ReadOnlySpan{System.Char})">
+            <summary>Scan the <paramref name="inputSpan"/> starting from base.runtextstart for the next match.</summary>
+            <param name="inputSpan">The text being scanned by the regular expression.</param>
+        </member>
+        <member name="M:System.Text.RegularExpressions.Generated.LanguageNameRegex_0.RunnerFactory.Runner.TryFindNextPossibleStartingPosition(System.ReadOnlySpan{System.Char})">
+            <summary>Search <paramref name="inputSpan"/> starting from base.runtextpos for the next location a match could possibly start.</summary>
+            <param name="inputSpan">The text being scanned by the regular expression.</param>
+            <returns>true if a possible match was found; false if no more matches are possible.</returns>
+        </member>
+        <member name="M:System.Text.RegularExpressions.Generated.LanguageNameRegex_0.RunnerFactory.Runner.TryMatchAtCurrentPosition(System.ReadOnlySpan{System.Char})">
+            <summary>Determine whether <paramref name="inputSpan"/> at base.runtextpos is a match for the regular expression.</summary>
+            <param name="inputSpan">The text being scanned by the regular expression.</param>
+            <returns>true if the regular expression matches at the current position; otherwise, false.</returns>
+        </member>
+        <member name="T:System.Text.RegularExpressions.Generated.CollectionRegex_1">
+            <summary>Custom <see cref="T:System.Text.RegularExpressions.Regex"/>-derived type for the CollectionRegex method.</summary>
+        </member>
+        <member name="F:System.Text.RegularExpressions.Generated.CollectionRegex_1.Instance">
+            <summary>Cached, thread-safe singleton instance.</summary>
+        </member>
+        <member name="M:System.Text.RegularExpressions.Generated.CollectionRegex_1.#ctor">
+            <summary>Initializes the instance.</summary>
+        </member>
+        <member name="T:System.Text.RegularExpressions.Generated.CollectionRegex_1.RunnerFactory">
+            <summary>Provides a factory for creating <see cref="T:System.Text.RegularExpressions.RegexRunner"/> instances to be used by methods on <see cref="T:System.Text.RegularExpressions.Regex"/>.</summary>
+        </member>
+        <member name="M:System.Text.RegularExpressions.Generated.CollectionRegex_1.RunnerFactory.CreateInstance">
+            <summary>Creates an instance of a <see cref="T:System.Text.RegularExpressions.RegexRunner"/> used by methods on <see cref="T:System.Text.RegularExpressions.Regex"/>.</summary>
+        </member>
+        <member name="T:System.Text.RegularExpressions.Generated.CollectionRegex_1.RunnerFactory.Runner">
+            <summary>Provides the runner that contains the custom logic implementing the specified regular expression.</summary>
+        </member>
+        <member name="M:System.Text.RegularExpressions.Generated.CollectionRegex_1.RunnerFactory.Runner.Scan(System.ReadOnlySpan{System.Char})">
+            <summary>Scan the <paramref name="inputSpan"/> starting from base.runtextstart for the next match.</summary>
+            <param name="inputSpan">The text being scanned by the regular expression.</param>
+        </member>
+        <member name="M:System.Text.RegularExpressions.Generated.CollectionRegex_1.RunnerFactory.Runner.TryFindNextPossibleStartingPosition(System.ReadOnlySpan{System.Char})">
+            <summary>Search <paramref name="inputSpan"/> starting from base.runtextpos for the next location a match could possibly start.</summary>
+            <param name="inputSpan">The text being scanned by the regular expression.</param>
+            <returns>true if a possible match was found; false if no more matches are possible.</returns>
+        </member>
+        <member name="M:System.Text.RegularExpressions.Generated.CollectionRegex_1.RunnerFactory.Runner.TryMatchAtCurrentPosition(System.ReadOnlySpan{System.Char})">
+            <summary>Determine whether <paramref name="inputSpan"/> at base.runtextpos is a match for the regular expression.</summary>
+            <param name="inputSpan">The text being scanned by the regular expression.</param>
+            <returns>true if the regular expression matches at the current position; otherwise, false.</returns>
+        </member>
+        <member name="T:System.Text.RegularExpressions.Generated.WhitespaceRegex_2">
+            <summary>Custom <see cref="T:System.Text.RegularExpressions.Regex"/>-derived type for the WhitespaceRegex method.</summary>
+        </member>
+        <member name="F:System.Text.RegularExpressions.Generated.WhitespaceRegex_2.Instance">
+            <summary>Cached, thread-safe singleton instance.</summary>
+        </member>
+        <member name="M:System.Text.RegularExpressions.Generated.WhitespaceRegex_2.#ctor">
+            <summary>Initializes the instance.</summary>
+        </member>
+        <member name="T:System.Text.RegularExpressions.Generated.WhitespaceRegex_2.RunnerFactory">
+            <summary>Provides a factory for creating <see cref="T:System.Text.RegularExpressions.RegexRunner"/> instances to be used by methods on <see cref="T:System.Text.RegularExpressions.Regex"/>.</summary>
+        </member>
+        <member name="M:System.Text.RegularExpressions.Generated.WhitespaceRegex_2.RunnerFactory.CreateInstance">
+            <summary>Creates an instance of a <see cref="T:System.Text.RegularExpressions.RegexRunner"/> used by methods on <see cref="T:System.Text.RegularExpressions.Regex"/>.</summary>
+        </member>
+        <member name="T:System.Text.RegularExpressions.Generated.WhitespaceRegex_2.RunnerFactory.Runner">
+            <summary>Provides the runner that contains the custom logic implementing the specified regular expression.</summary>
+        </member>
+        <member name="M:System.Text.RegularExpressions.Generated.WhitespaceRegex_2.RunnerFactory.Runner.Scan(System.ReadOnlySpan{System.Char})">
+            <summary>Scan the <paramref name="inputSpan"/> starting from base.runtextstart for the next match.</summary>
+            <param name="inputSpan">The text being scanned by the regular expression.</param>
+        </member>
+        <member name="M:System.Text.RegularExpressions.Generated.WhitespaceRegex_2.RunnerFactory.Runner.TryFindNextPossibleStartingPosition(System.ReadOnlySpan{System.Char})">
+            <summary>Search <paramref name="inputSpan"/> starting from base.runtextpos for the next location a match could possibly start.</summary>
+            <param name="inputSpan">The text being scanned by the regular expression.</param>
+            <returns>true if a possible match was found; false if no more matches are possible.</returns>
+        </member>
+        <member name="M:System.Text.RegularExpressions.Generated.WhitespaceRegex_2.RunnerFactory.Runner.TryMatchAtCurrentPosition(System.ReadOnlySpan{System.Char})">
+            <summary>Determine whether <paramref name="inputSpan"/> at base.runtextpos is a match for the regular expression.</summary>
+            <param name="inputSpan">The text being scanned by the regular expression.</param>
+            <returns>true if the regular expression matches at the current position; otherwise, false.</returns>
+        </member>
+        <member name="T:System.Text.RegularExpressions.Generated.Utilities">
+            <summary>Helper methods used by generated <see cref="T:System.Text.RegularExpressions.Regex"/>-derived implementations.</summary>
+        </member>
+        <member name="F:System.Text.RegularExpressions.Generated.Utilities.s_defaultTimeout">
+            <summary>Default timeout value set in <see cref="T:System.AppContext"/>, or <see cref="F:System.Text.RegularExpressions.Regex.InfiniteMatchTimeout"/> if none was set.</summary>
+        </member>
+        <member name="F:System.Text.RegularExpressions.Generated.Utilities.s_hasTimeout">
+            <summary>Whether <see cref="F:System.Text.RegularExpressions.Generated.Utilities.s_defaultTimeout"/> is non-infinite.</summary>
+        </member>
+        <member name="M:System.Text.RegularExpressions.Generated.Utilities.IsBoundaryWordChar(System.Char)">
+            <summary>Determines whether the specified index is a boundary word character.</summary>
+            <remarks>This is the same as \w plus U+200C ZERO WIDTH NON-JOINER and U+200D ZERO WIDTH JOINER.</remarks>
+        </member>
+        <member name="M:System.Text.RegularExpressions.Generated.Utilities.IsPostWordCharBoundary(System.ReadOnlySpan{System.Char},System.Int32)">
+            <summary>Determines whether the specified index is a boundary.</summary>
+            <remarks>This variant is only employed when the previous character has already been validated as a word character.</remarks>
+        </member>
+        <member name="M:System.Text.RegularExpressions.Generated.Utilities.IsPreWordCharBoundary(System.ReadOnlySpan{System.Char},System.Int32)">
+            <summary>Determines whether the specified index is a boundary.</summary>
+            <remarks>This variant is only employed when the subsequent character will separately be validated as a word character.</remarks>
+        </member>
+        <member name="F:System.Text.RegularExpressions.Generated.Utilities.WordCategoriesMask">
+            <summary>Provides a mask of Unicode categories that combine to form [\w].</summary>
+        </member>
+        <member name="P:System.Text.RegularExpressions.Generated.Utilities.WordCharBitmap">
+            <summary>Gets a bitmap for whether each character 0 through 127 is in [\w]</summary>
+        </member>
+        <member name="F:System.Text.RegularExpressions.Generated.Utilities.s_asciiLettersAndDigitsAndDashUnderscore">
+            <summary>Supports searching for characters in or not in "-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz".</summary>
+        </member>
+        <member name="F:System.Text.RegularExpressions.Generated.Utilities.s_indexOfAnyStrings_OrdinalIgnoreCase_1806E89CA89A36F219253DFC6A782837BBC17E0FDC878C7BC895C20A5E683526">
+            <summary>Supports searching for the specified strings.</summary>
+        </member>
+        <member name="F:System.Text.RegularExpressions.Generated.Utilities.s_whitespace">
+            <summary>Supports searching for characters in or not in "\t\n\v\f\r \u0085             \u2028\u2029  　".</summary>
+        </member>
+    </members>
+</doc>

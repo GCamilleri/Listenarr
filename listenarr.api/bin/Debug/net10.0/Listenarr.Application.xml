@@ -1,0 +1,2028 @@
+<?xml version="1.0"?>
+<doc>
+    <assembly>
+        <name>Listenarr.Application</name>
+    </assembly>
+    <members>
+        <member name="T:Listenarr.Application.Audiobooks.Contracts.IAsinLookupService">
+            <summary>
+            Resolves ASINs from ISBNs for metadata lookup
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Audiobooks.Contracts.IAsinLookupService.GetAsinFromIsbnAsync(System.String,System.Threading.CancellationToken)">
+            <summary>
+            Gets an ASIN for a given ISBN
+            </summary>
+            <param name="isbn">The ISBN to convert</param>
+            <param name="ct">Cancellation token</param>
+            <returns>Tuple containing success flag, ASIN, and optional error message</returns>
+        </member>
+        <member name="M:Listenarr.Application.Audiobooks.Contracts.IAsinLookupService.VerifyAsinContainsIsbnAsync(System.String,System.String,System.Threading.CancellationToken)">
+            <summary>
+            Verify whether a given ASIN's product page contains the provided ISBN.
+            Returns a tuple indicating whether the verification request succeeded and whether the ISBN was found on the product page.
+            </summary>
+            <param name="asin">ASIN to verify</param>
+            <param name="isbn">ISBN digits to look for</param>
+            <param name="ct">Cancellation token</param>
+            <returns>Tuple (Success, MatchesIsbn, Error)</returns>
+        </member>
+        <member name="T:Listenarr.Application.Audiobooks.Contracts.IAudiobookDeletionCommitService">
+            <summary>
+            Owns the irreversible database deletion boundary for an audiobook.
+            Request cancellation is authoritative until immediately before the delete
+            commit starts; once that boundary is crossed, the commit must finish.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Audiobooks.Contracts.IAudiobookFileService">
+            <summary>
+            Manages audio file metadata extraction and database tracking
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Audiobooks.Contracts.IAudiobookFileService.EnsureAudiobookFileAsync(Listenarr.Domain.Audiobooks.Audiobook,System.String,System.String,System.Threading.CancellationToken)">
+            <summary>
+            Ensure an Audiobook file record exists for the given audiobook and file path. Extract metadata and persist file-level metadata.
+            </summary>
+            <param name="audiobook">The audiobook</param>
+            <param name="filePath">Path to the audio file</param>
+            <param name="source">Optional source identifier (e.g., "scan", "import")</param>
+            <param name="cancellationToken">Cancellation token.</param>
+            <returns>True when a new ownership row was created; false when the file was already owned or could not be claimed.</returns>
+        </member>
+        <member name="T:Listenarr.Application.Audiobooks.Contracts.IAudiobookMatchingService">
+            <summary>
+            Service for matching downloads with audiobooks using multiple identifying criteria
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Audiobooks.Contracts.IAudiobookMatchingService.FindBestAudiobookMatchAsync(Listenarr.Domain.Downloads.Download,System.Double)">
+            <summary>
+            Find the most likely audiobook match for a download using multiple criteria
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Audiobooks.Contracts.IAudiobookMatchingService.FindBestAudiobookMatchAsync(Listenarr.Domain.Search.SearchResult,System.Double)">
+            <summary>
+            Find the most likely audiobook match for a search result using multiple criteria
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Audiobooks.Contracts.IAudiobookMatchingService.CalculateMatchConfidence(Listenarr.Domain.Downloads.Download,Listenarr.Domain.Audiobooks.Audiobook)">
+            <summary>
+            Calculate confidence score between a download and audiobook (0.0 to 1.0)
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Audiobooks.Contracts.IAudiobookMatchingService.CalculateMatchConfidence(Listenarr.Domain.Search.SearchResult,Listenarr.Domain.Audiobooks.Audiobook)">
+            <summary>
+            Calculate confidence score between a search result and audiobook (0.0 to 1.0)
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Audiobooks.Contracts.IAudiobookMatchingService.PopulateDownloadFromSearchResult(Listenarr.Domain.Downloads.Download,Listenarr.Domain.Search.SearchResult)">
+            <summary>
+            Populate download metadata from search result for better matching
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Audiobooks.Contracts.IAudiobookMetadataService">
+            <summary>
+            Provides audiobook metadata lookup across configured providers (Audible, Audnexus, etc.).
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Audiobooks.Contracts.IAudiobookMetadataService.GetMetadataAsync(System.String,System.String,System.Boolean)">
+            <summary>
+            Gets audiobook metadata from configured providers in priority order.
+            </summary>
+            <param name="asin">ASIN identifier.</param>
+            <param name="region">Region code (default: us).</param>
+            <param name="cache">Whether provider caching should be used.</param>
+            <returns>Metadata and provider details, or null when unavailable.</returns>
+        </member>
+        <member name="M:Listenarr.Application.Audiobooks.Contracts.IAudiobookMetadataService.GetAudibleMetadataAsync(System.String,System.String,System.Boolean)">
+            <summary>
+            Gets audiobook metadata directly from Audible.
+            </summary>
+            <param name="asin">ASIN identifier.</param>
+            <param name="region">Region code (default: us).</param>
+            <param name="cache">Whether provider caching should be used.</param>
+            <returns>Audible metadata or null when unavailable.</returns>
+        </member>
+        <member name="T:Listenarr.Application.Audiobooks.Contracts.IFileRegistrationRecoveryProbe">
+            <summary>
+            Reports whether a committed file-registration move still owns source-cleanup state
+            for an audiobook.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Audiobooks.Contracts.IFileRegistrationRecoveryService">
+            <summary>
+            Reconciles committed file-registration moves whose published destination is already
+            owned by an audiobook but whose original source retirement is still incomplete.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Audiobooks.Contracts.ILibraryAddCommitStore">
+            <summary>
+            Atomically persists a newly added audiobook and its required Added history event.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Audiobooks.Contracts.ILibraryDirectoryOwnershipStore.EnsureAdditiveHierarchyAsync(System.String,System.String,Listenarr.Domain.Common.FileSystemPathSemantics,System.Threading.CancellationToken)">
+            <summary>
+            Creates only missing directory components beneath an already managed
+            boundary. This additive-only operation deliberately records no cleanup
+            ownership and therefore never authorizes later directory deletion.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Audiobooks.Deletion.AudiobookDeletionCommitService">
+            <summary>
+            Centralizes the cancellation-to-commit transition for audiobook deletion.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Audiobooks.Deletion.AudiobookDeletionCommitService.#ctor(Listenarr.Application.Audiobooks.Contracts.Repositories.IAudiobookRepository)">
+            <summary>
+            Centralizes the cancellation-to-commit transition for audiobook deletion.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Application.Audiobooks.Jobs.UnmatchedFileResult.DurationSeconds">
+            <summary>
+            Summed runtime of every file in the group, when ffprobe could read it.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Audiobooks.Jobs.UnmatchedScanDiagnostics">
+            <summary>
+            Per-job observability for the unmatched scan. Without it a scan that read no
+            tags at all and a scan where every file was genuinely untagged look identical.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Audiobooks.Matching.AudiobookMatchingService">
+            <summary>
+            Service for matching downloads with audiobooks using multiple identifying criteria
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Audiobooks.Matching.AudiobookQualityCutoffEvaluator">
+             <summary>
+             Shared "is the audiobook already at/above its quality cutoff?" evaluation.
+            
+             Per-file/-download quality is resolved through <see cref="T:Listenarr.Domain.Common.QualityMatcher"/> rather than the
+             previous string-label classifier that emitted container labels (e.g. "M4B") which never
+             equalled a codec/bitrate rung — so the cutoff was never met and the audiobook was
+             searched/re-grabbed on every cycle.
+             </summary>
+        </member>
+        <member name="M:Listenarr.Application.Audiobooks.Matching.AudiobookQualityCutoffEvaluator.ResolveFileQualityLabel(Listenarr.Domain.Audiobooks.AudiobookFile,Listenarr.Domain.Audiobooks.QualityProfile)">
+            <summary>The profile rung label a stored file maps to, or null if it does not match.</summary>
+        </member>
+        <member name="M:Listenarr.Application.Audiobooks.Quality.QualityProfileService.ContainsVbrPreset(System.String,System.String)">
+            <summary>
+            Checks if a quality string contains VBR preset indicators (v0, v1, v2).
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Audiobooks.Quality.QualityProfileService.ContainsAnyBitrate(System.String,System.String[])">
+            <summary>
+            Checks if a quality string contains any of the specified bitrate indicators.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Audiobooks.Quality.QualityProfileService.HasPreferredLanguages(Listenarr.Domain.Audiobooks.QualityProfile)">
+            <summary>
+            Determines if the profile has preferred languages configured.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Audiobooks.Quality.QualityProfileService.HasPreferredFormats(Listenarr.Domain.Audiobooks.QualityProfile)">
+            <summary>
+            Determines if the profile has preferred formats configured.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Audiobooks.Quality.QualityProfileService.DetectFormatFromTitle(System.String,System.Collections.Generic.List{System.String})">
+            <summary>
+            Attempts to detect a preferred format token in a result title (case-insensitive).
+            Returns the detected token (normalized) or null if nothing matched.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Audiobooks.Quality.QualityProfileService.DetectLanguageFromTitle(System.String,System.Collections.Generic.List{System.String})">
+            <summary>
+            Attempts to detect language from title using the profile's preferred languages as hints.
+            Returns the detected language string (as provided in the profile) or null if none matched.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Common.ApiVersionUtils">
+            <summary>
+            Utility methods for building versioned API paths from request context.
+            Falls back to v1 when no explicit version can be resolved.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Common.Contracts.IArchiveExtractor.ExtractArchiveToTempDirAsync(System.String)">
+            <summary>
+            Extracts an archive to a temporary directory and returns the path of the temp directory, or null on failure.
+            The caller is responsible for deleting the temporary directory when done.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Common.Contracts.IArchiveExtractor.IsArchive(System.String)">
+            <summary>
+            Returns true when the provided path appears to be a supported archive type.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Common.DownloadClientSubmissionException">
+            <summary>
+            Represents a safe, user-facing failure while handing a download to an external client.
+            Infrastructure adapters should avoid including credentials, query strings, or response
+            bodies in the exception message.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Common.FileNamingService.GenerateFilePathAsync(Listenarr.Domain.Audiobooks.AudioMetadata,System.String)">
+            <summary>
+            Apply the configured file naming pattern to generate the output path from settings
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Common.FileNamingService.SanitizePathComponent(System.String)">
+            <summary>
+            Remove invalid characters from path components.
+            </summary>
+        </member>
+        <member name="F:Listenarr.Application.Common.FileNamingService.WindowsMaxPath">
+            <summary>
+            Windows MAX_PATH limit (260 chars including null terminator).
+            We use 259 as the effective usable limit.
+            </summary>
+        </member>
+        <member name="F:Listenarr.Application.Common.FileNamingService.MaxComponentLength">
+            <summary>
+            Maximum length for a single path component (file or folder name) on NTFS / most filesystems.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Common.FileNamingService.EnsurePathWithinLimits(System.String)">
+            <summary>
+            Ensure the generated path does not exceed platform limits.
+            On Windows: total path ≤ 259 chars, each component ≤ 255 chars.
+            Truncates the longest non-root components first while preserving the file extension.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Common.FilesystemMutationCoordinator">
+            <summary>
+            Serializes filesystem check-and-mutate workflows within one Listenarr process.
+            Deployments must run a single Listenarr process per database; this in-memory gate
+            does not coordinate independent processes.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Common.FinalizePathHelper.BuildMultiFileDestination(Listenarr.Domain.Configuration.ApplicationSettings,Listenarr.Domain.Downloads.Download,System.String)">
+            <summary>
+            Build a deterministic destination path for multi-file releases using
+            OutputPath/Author[/Series]/Title semantics.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Common.MyAnonamouseHelper.NormalizeMamId(System.String)">
+            <summary>
+            Normalize mam_id by decoding any existing encoding and then encoding exactly once
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Common.RequestCancellationBoundary">
+            <summary>
+            Defines the transition from request-cancelable preflight into a phase that
+            must complete once durable state or filesystem mutation can begin.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Common.RequestCancellationBoundary.EnterNonCancelablePhase(System.Threading.CancellationToken)">
+            <summary>
+            Re-observes request cancellation immediately before an irreversible
+            mutation or durable commit and returns the token for the noncancelable
+            completion phase.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Common.WorkerExceptionClassifier">
+            <summary>
+            Centralizes the non-fatal exception rule used by background workers.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Configuration.Contracts.IApplicationPathService">
+            <summary>
+            Provides resolved, fully-qualified paths to well-known application directories.
+            Implementations must return absolute paths and must not include trailing directory separators.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Application.Configuration.Contracts.IApplicationPathService.ContentRootPath">
+            <summary>Gets the absolute path to the application content root (the directory that contains the binary or the configured override).</summary>
+        </member>
+        <member name="P:Listenarr.Application.Configuration.Contracts.IApplicationPathService.ConfigRootPath">
+            <summary>Gets the absolute path to the configuration root directory (<c>ContentRootPath/config</c>).</summary>
+        </member>
+        <member name="P:Listenarr.Application.Configuration.Contracts.IApplicationPathService.LogsRootPath">
+            <summary>Gets the absolute path to the logs directory (<c>ConfigRootPath/logs</c>).</summary>
+        </member>
+        <member name="P:Listenarr.Application.Configuration.Contracts.IApplicationPathService.FileMoveLockRootPath">
+            <summary>
+            Gets the absolute path to the file-move coordination directory
+            (<c>ConfigRootPath/runtime/file-move-locks</c>). Processes that share a
+            Listenarr configuration root share this coordination namespace.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Application.Configuration.Contracts.IApplicationPathService.FfmpegRootPath">
+            <summary>Gets the absolute path to the bundled FFmpeg directory (<c>ConfigRootPath/ffmpeg</c>).</summary>
+        </member>
+        <member name="P:Listenarr.Application.Configuration.Contracts.IApplicationPathService.ToolsRootPath">
+            <summary>Gets the absolute path to the bundled tools directory (<c>ContentRootPath/tools</c>).</summary>
+        </member>
+        <member name="P:Listenarr.Application.Configuration.Contracts.IApplicationPathService.DiscordBotRootPath">
+            <summary>Gets the absolute path to the bundled Discord bot directory (<c>ToolsRootPath/discord-bot</c>).</summary>
+        </member>
+        <member name="P:Listenarr.Application.Configuration.Contracts.IApplicationPathService.WwwRootPath">
+            <summary>Gets the absolute path to the static web assets directory (<c>ContentRootPath/wwwroot</c>).</summary>
+        </member>
+        <member name="M:Listenarr.Application.Configuration.Contracts.IApplicationPathService.ResolveFromContentRoot(System.String[])">
+            <summary>
+            Resolves a path by joining one or more relative <paramref name="segments"/> under <see cref="P:Listenarr.Application.Configuration.Contracts.IApplicationPathService.ContentRootPath"/>.
+            </summary>
+            <param name="segments">Relative path segments to append. Must not be rooted.</param>
+            <returns>A normalised, absolute path.</returns>
+        </member>
+        <member name="M:Listenarr.Application.Configuration.Contracts.IApplicationPathService.ResolveFromConfig(System.String[])">
+            <summary>
+            Resolves a path by joining one or more relative <paramref name="segments"/> under <see cref="P:Listenarr.Application.Configuration.Contracts.IApplicationPathService.ConfigRootPath"/>.
+            </summary>
+            <param name="segments">Relative path segments to append. Must not be rooted.</param>
+            <returns>A normalised, absolute path.</returns>
+        </member>
+        <member name="T:Listenarr.Application.Configuration.Contracts.IConfigurationService">
+            <summary>
+            Manages application configuration including APIs, download clients, and settings
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Configuration.Contracts.IConfigurationService.GetApiConfigurationsAsync">
+            <summary>
+            Gets all API configurations (indexers and metadata sources)
+            </summary>
+            <returns>List of API configurations</returns>
+        </member>
+        <member name="M:Listenarr.Application.Configuration.Contracts.IConfigurationService.GetApiConfigurationAsync(System.String)">
+            <summary>
+            Gets a specific API configuration by ID
+            </summary>
+            <param name="id">The API configuration ID</param>
+            <returns>API configuration or null if not found</returns>
+        </member>
+        <member name="M:Listenarr.Application.Configuration.Contracts.IConfigurationService.SaveApiConfigurationAsync(Listenarr.Domain.Configuration.ApiConfiguration)">
+            <summary>
+            Saves or updates an API configuration
+            </summary>
+            <param name="config">The API configuration to save</param>
+            <returns>The configuration ID</returns>
+        </member>
+        <member name="M:Listenarr.Application.Configuration.Contracts.IConfigurationService.DeleteApiConfigurationAsync(System.String)">
+            <summary>
+            Deletes an API configuration
+            </summary>
+            <param name="id">The API configuration ID to delete</param>
+            <returns>True if deleted successfully, false otherwise</returns>
+        </member>
+        <member name="M:Listenarr.Application.Configuration.Contracts.IConfigurationService.GetDownloadClientConfigurationsAsync">
+            <summary>
+            Gets all download client configurations
+            </summary>
+            <returns>List of download client configurations</returns>
+        </member>
+        <member name="M:Listenarr.Application.Configuration.Contracts.IConfigurationService.GetDownloadClientConfigurationAsync(System.String)">
+            <summary>
+            Gets a specific download client configuration by ID
+            </summary>
+            <param name="id">The download client configuration ID</param>
+            <returns>Download client configuration or null if not found</returns>
+        </member>
+        <member name="M:Listenarr.Application.Configuration.Contracts.IConfigurationService.SaveDownloadClientConfigurationAsync(Listenarr.Domain.Downloads.DownloadClientConfiguration)">
+            <summary>
+            Saves or updates a download client configuration
+            </summary>
+            <param name="config">The download client configuration to save</param>
+            <returns>The configuration ID</returns>
+        </member>
+        <member name="M:Listenarr.Application.Configuration.Contracts.IConfigurationService.DeleteDownloadClientConfigurationAsync(System.String)">
+            <summary>
+            Deletes a download client configuration
+            </summary>
+            <param name="id">The download client configuration ID to delete</param>
+            <returns>True if deleted successfully, false otherwise</returns>
+        </member>
+        <member name="M:Listenarr.Application.Configuration.Contracts.IConfigurationService.GetApplicationSettingsAsync">
+            <summary>
+            Gets the application settings
+            </summary>
+            <returns>Application settings</returns>
+        </member>
+        <member name="M:Listenarr.Application.Configuration.Contracts.IConfigurationService.SaveApplicationSettingsAsync(Listenarr.Domain.Configuration.ApplicationSettings)">
+            <summary>
+            Saves the application settings
+            </summary>
+            <param name="settings">The settings to save</param>
+        </member>
+        <member name="M:Listenarr.Application.Configuration.Contracts.IConfigurationService.GetProwlarrImportSettingsAsync(System.Boolean)">
+            <summary>
+            Gets the saved Prowlarr import connection settings.
+            </summary>
+            <param name="includeSecret">When true, includes the decrypted API key for server-side use.</param>
+        </member>
+        <member name="M:Listenarr.Application.Configuration.Contracts.IConfigurationService.SaveProwlarrImportSettingsAsync(Listenarr.Domain.Search.ProwlarrImportConnectionSettings)">
+            <summary>
+            Saves the Prowlarr import connection settings.
+            </summary>
+            <param name="settings">The connection settings to save.</param>
+        </member>
+        <member name="M:Listenarr.Application.Configuration.Contracts.IConfigurationService.GetStartupConfigAsync">
+            <summary>
+            Gets the startup configuration
+            </summary>
+            <returns>Startup configuration</returns>
+        </member>
+        <member name="M:Listenarr.Application.Configuration.Contracts.IConfigurationService.SaveStartupConfigAsync(Listenarr.Domain.Configuration.StartupConfig)">
+            <summary>
+            Saves the startup configuration
+            </summary>
+            <param name="config">The startup configuration to save</param>
+        </member>
+        <member name="M:Listenarr.Application.Configuration.Contracts.IConfigurationService.GetWebhookConfigurationsAsync">
+            <summary>
+            Gets all webhook configurations
+            </summary>
+            <returns>List of webhook configurations</returns>
+        </member>
+        <member name="T:Listenarr.Application.Downloads.Common.DownloadClientGateway">
+            <summary>
+            Responsibilities:
+            - Make sure any path reported by any download client adapter is mapped using adequate Remote Path Mapping
+            - Single point of contact for any download client adapter, no download client adapter detail should be visible behind this
+            - Persistence: Do not persist anything here, it's up to callers to know what they are doing
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Common.DownloadClientGateway.#ctor(Listenarr.Application.Downloads.Contracts.IRemotePathMappingService,Listenarr.Application.Downloads.Contracts.IDownloadClientAdapterFactory,Listenarr.Application.Common.Contracts.IFileSystem,Listenarr.Application.Common.Contracts.IFileSystemSemanticsResolver,Microsoft.Extensions.Logging.ILogger{Listenarr.Application.Downloads.Common.DownloadClientGateway})">
+            <summary>
+            Responsibilities:
+            - Make sure any path reported by any download client adapter is mapped using adequate Remote Path Mapping
+            - Single point of contact for any download client adapter, no download client adapter detail should be visible behind this
+            - Persistence: Do not persist anything here, it's up to callers to know what they are doing
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Common.DownloadClientGateway.GetExternalIds(System.Collections.Generic.List{Listenarr.Domain.Downloads.Download})">
+            <summary>
+            Give the list of external IDs from a list of download
+            </summary>
+            <param name="downloads"></param>
+            <returns></returns>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Common.DownloadClientGateway.TranslateQueueItemPathsAsync(Listenarr.Domain.Downloads.DownloadClientConfiguration,Listenarr.Domain.Downloads.QueueItem)">
+            <summary>
+            Handles path mapping of queue item
+            Make sure all paths are locally accessible after processing and
+            that a proper list of sanitized source files is produced
+            </summary>
+            <param name="client">Download client configuration to use for path mapping</param>
+            <param name="item">Queue item to translate/sanitize</param>
+            <returns></returns>
+        </member>
+        <member name="T:Listenarr.Application.Downloads.Common.DownloadClientsOptionsValidator">
+            <summary>
+            Validates DownloadClientsOptions at startup to surface configuration problems early.
+            Ensures each configured client has a Type and Host/Port at minimum.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Downloads.Contracts.IDownloadClientAdapter">
+            <summary>
+            Encapsulates all download-client specific operations. Implement an adapter per client to keep
+            protocol details isolated from the orchestration layer.
+            Regarding QueueItem:
+            - Progress is display telemetry in the range 0 to 100 by convention. Completion
+              must come from an explicit terminal client state or reliable byte telemetry
+              showing no data remains.
+            - SourceFiles is the source of truth for downloaded files, if it cannot be determined,
+              ContentPath should be used instead (as a path either being a directory or a single file),
+              gateway will transform that as a SourceFiles list
+            - Only remote path should be returned, gateway handles the local path mapping
+            - The adapter must define an external ID used to link listenarr downloads 1-to-1 with
+              download client entries/items
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadClientAdapter.AddAsync(Listenarr.Domain.Downloads.DownloadClientConfiguration,Listenarr.Application.Downloads.Submission.PreparedDownloadSubmission,System.Threading.CancellationToken)">
+            <summary>
+            Submit a client-backed download and return the external client item ID.
+            A successful adapter submission without an external ID is invalid because
+            active client downloads must be monitorable and reconcilable against the
+            client queue/history. Direct downloads do not use this adapter contract;
+            they are internally tracked with DownloadClientId == "DDL".
+            </summary>
+            <param name="client"></param>
+            <param name="submission"></param>
+            <param name="ct"></param>
+            <returns></returns>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadClientAdapter.GetQueueAsync(Listenarr.Domain.Downloads.DownloadClientConfiguration,System.Threading.CancellationToken)">
+            <summary>
+            Fetch the full live queue snapshot from the given client.
+            </summary>
+            <param name="client">Download client configuration</param>
+            <param name="ct"></param>
+            <returns>List of live queue items reported by the client</returns>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadClientAdapter.GetQueueAsync(Listenarr.Domain.Downloads.DownloadClientConfiguration,System.Collections.Generic.List{System.String},System.Threading.CancellationToken)">
+            <summary>
+            Given a list of IDs, fetch updates from the given client
+            </summary>
+            <param name="client">Download client configuration</param>
+            <param name="ids">List of IDs to get updates from</param>
+            <param name="ct"></param>
+            <returns>List of updated values for the given IDs</returns>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadClientAdapter.GetImportItemAsync(Listenarr.Domain.Downloads.DownloadClientConfiguration,Listenarr.Domain.Downloads.Download,Listenarr.Domain.Downloads.QueueItem,Listenarr.Domain.Downloads.QueueItem,System.Threading.CancellationToken)">
+            <summary>
+            Retrieves the information about a given download as a queue item
+            The adapter should return:
+            - Either a list of files under SourceFiles
+            - Either a ContentPath that can be a file or a directory if the adapter is unable to tell
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadClientAdapter.MarkItemAsImportedAsync(Listenarr.Domain.Downloads.DownloadClientConfiguration,System.String,System.Threading.CancellationToken)">
+            <summary>
+            Marks a download as imported in the client (e.g., changes torrent category to post-import category).
+            Called after a successful import to allow the client to differentiate imported vs active downloads.
+            Default implementation is a no-op for clients that don't support this feature.
+            </summary>
+            <param name="client">Download client configuration</param>
+            <param name="id">The client-specific download ID (torrent hash, NZB ID, etc.)</param>
+            <param name="ct">Cancellation token</param>
+            <returns>True if the operation succeeded or was a no-op</returns>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadClientAdapterFactory.GetByType(System.String)">
+            <summary>
+            Retrieve a download client adapter by client type/software
+            </summary>
+            <param name="type">Actual name of the download client (qBittorent, Transmission, Slskd, ...)</param>
+            <returns>Download client adapter to use for the given type</returns>
+            <exception cref="T:System.InvalidOperationException">Exception thrown when no adapter is defined for the given type</exception>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadClientAdapterFactory.GetByProtocol(Listenarr.Domain.Downloads.DownloadProtocol)">
+            <summary>
+            Retrieve a download client adapter by protocol
+            </summary>
+            <param name="protocol">Protocol it supports (Torrent, Usenet, Soulseek, ...)</param>
+            <returns>Available download clients</returns>
+            <exception cref="T:System.InvalidOperationException">Exception thrown when no adapter is defined for the given protocol</exception>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadClientAdapterFactory.GetClientTypeSupportingProtocol(Listenarr.Domain.Downloads.DownloadProtocol)">
+            <summary>
+            Retrieve the list of client type that are compatible with the given protocol
+            </summary>
+            <param name="protocol">Protocol we want to check</param>
+            <returns>A list of client type that supports the given protocol</returns>
+        </member>
+        <member name="T:Listenarr.Application.Downloads.Contracts.IDownloadClientGateway">
+            <summary>
+            Gateway to handle calls to specific IDownloadClientAdapter
+            </summary>
+            <see cref="T:Listenarr.Application.Downloads.Contracts.IDownloadClientAdapter"/>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadClientGateway.GetQueueAsync(Listenarr.Domain.Downloads.DownloadClientConfiguration,System.Threading.CancellationToken)">
+            <summary>
+            Given a download client, fetch all ongoing downloads in it
+            </summary>
+            <param name="client"></param>
+            <param name="ct"></param>
+            <returns>List of ongoing items in the download client related to listenarr downloads</returns>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadClientGateway.FetchDownloadsAsync(Listenarr.Domain.Downloads.DownloadClientConfiguration,System.Collections.Generic.List{Listenarr.Domain.Downloads.Download},System.Threading.CancellationToken)">
+            <summary>
+            Given a list of downloads, update their data based on reported download client information
+            </summary>
+            <param name="client"></param>
+            <param name="downloads">List of downloads to update</param>
+            <param name="cancellationToken"></param>
+            <returns>Same list with updated values</returns>
+        </member>
+        <member name="T:Listenarr.Application.Downloads.Contracts.IDownloadHistoryService">
+            <summary>
+            Service for recording and querying download events.
+            Provides idempotency checking and audit trail functionality.
+            
+            This is the critical service that:
+            - Prevents duplicate imports (IsAlreadyImportedAsync)
+            - Records all download events (Record* methods)
+            - Provides import validation (HasRecentGrabbedAsync)
+            - Supports download history queries (GetHistoryAsync)
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadHistoryService.IsAlreadyImportedAsync(System.String,System.String)">
+            <summary>
+            Check if a download was already imported successfully.
+            Returns true if we have a recent Imported event for this DownloadId.
+            Prevents duplicate imports by validating against history table.
+            </summary>
+            <param name="downloadId">The download ID (torrent hash or NZB ID) - UPPERCASE</param>
+            <param name="clientId">Download client configuration ID</param>
+            <returns>True if already imported, false if safe to import</returns>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadHistoryService.HasRecentGrabbedAsync(System.String,System.String,System.Int32)">
+            <summary>
+            Check if a download was recently grabbed from a source.
+            Used to validate that we're not re-importing an old download that reappeared.
+            </summary>
+            <param name="downloadId">The download ID</param>
+            <param name="clientId">Download client configuration ID</param>
+            <param name="withinSeconds">How far back to check (default: 7 days)</param>
+            <returns>True if we found a recent Grabbed event</returns>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadHistoryService.RecordGrabbedAsync(System.String,System.String,System.String,Listenarr.Domain.Downloads.DownloadProtocol,System.Nullable{System.Guid})">
+            <summary>
+            Record that a download was grabbed from a source.
+            Called when we first detect a download in the client.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadHistoryService.RecordDownloadCompleteAsync(System.String,System.String,System.String,System.String)">
+            <summary>
+            Record that a download completed successfully.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadHistoryService.RecordDownloadFailedAsync(System.String,System.String,System.String,System.String)">
+            <summary>
+            Record that a download failed.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadHistoryService.RecordImportedAsync(System.String,System.String,System.String,System.Nullable{System.Guid})">
+            <summary>
+            Record that a download was imported successfully.
+            Sets the WasImported flag for idempotency checking.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadHistoryService.RecordImportFailedAsync(System.String,System.String,System.String,System.String)">
+            <summary>
+            Record that an import failed and why.
+            Used to populate import error details for user visibility.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadHistoryService.RecordPausedAsync(System.String,System.String,System.String)">
+            <summary>
+            Record that a download was paused.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadHistoryService.RecordResumedAsync(System.String,System.String,System.String)">
+            <summary>
+            Record that a download was resumed.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadHistoryService.RecordRemovedAsync(System.String,System.String,System.String)">
+            <summary>
+            Record that a download was removed from the client.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadHistoryService.GetHistoryAsync(System.String,System.String)">
+            <summary>
+            Get the full event history for a download.
+            Used for debugging and audit trail visualization.
+            </summary>
+            <param name="downloadId">The download ID</param>
+            <param name="clientId">Download client configuration ID</param>
+            <returns>List of history events ordered by EventDate ascending</returns>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadHistoryService.GetLatestEventAsync(System.String,System.String)">
+            <summary>
+            Get the most recent event for a download.
+            Helps determine current state when EventType history is unclear.
+            </summary>
+            <param name="downloadId">The download ID</param>
+            <param name="clientId">Download client configuration ID</param>
+            <returns>Most recent history event, or null if no history</returns>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadHistoryService.CleanupOldEntriesAsync(System.Int32)">
+            <summary>
+            Clean up old history entries (older than the specified days).
+            This compatibility method must only be invoked by an explicit administrator operation.
+            </summary>
+            <param name="retentionDays">Keep events from the last N days. Zero means unlimited retention.</param>
+            <returns>Number of entries deleted</returns>
+        </member>
+        <member name="T:Listenarr.Application.Downloads.Contracts.IDownloadImportService">
+            <summary>
+            Download import responsible for processing a given download importation
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadImportService.ImportDownloadFilesAsync(Listenarr.Domain.Audiobooks.Audiobook,System.Collections.Generic.List{System.String},System.Threading.CancellationToken,Listenarr.Application.Downloads.Contracts.DownloadImportOptions)">
+            <summary>
+            Import files for a given audiobook
+            - Handles archives
+            - Handles quality profiles
+            - Handles naming patterns
+            </summary>
+            <param name="audiobook">Audiobook for which we are importing files</param>
+            <param name="files">List of files to import as reported by the IDownloadClientGateway</param>
+            <param name="ct"></param>
+            <param name="options">Per-download import requirements that supplement global settings.</param>
+            <returns></returns>
+            <exception cref="T:System.InvalidOperationException">If arguments are not consistent (missing audiobook base path for example)</exception>
+            <exception cref="T:System.IO.IOException">Thrown if we are unable to process one archive</exception>
+        </member>
+        <member name="T:Listenarr.Application.Downloads.Contracts.IDownloadItemService">
+            <summary>
+            Resolves download information with accurate paths and metadata as queue items
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadItemService.GetImportItemAsync(Listenarr.Domain.Downloads.Download,System.Threading.CancellationToken)">
+            <summary>
+            Resolves the import item by querying the download client.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Downloads.Contracts.IDownloadProcessingJobCleanupProcessor">
+            <summary>
+            Runs one retention-cleanup cycle for terminal download-processing jobs.
+            Kept separate from <see cref="T:Listenarr.Application.Common.Contracts.IDownloadImportProcessor" /> so importing files
+            and pruning old job rows stay separate worker responsibilities.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadProcessingJobCleanupProcessor.RunCycleAsync(System.Threading.CancellationToken)">
+            <summary>
+            Deletes eligible terminal processing-job rows for the configured retention window.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Downloads.Contracts.IDownloadProcessingJobService">
+            <summary>
+            Service for managing download importation jobs
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadProcessingJobService.EnqueueAsync(Listenarr.Domain.Downloads.Download)">
+            <summary>
+            Queue a download for importation
+            </summary>
+            <exception cref="T:System.InvalidOperationException">When download status is not Completed</exception>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadProcessingJobService.GetNextJobAsync">
+            <summary>
+            Get the next pending job to process
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadProcessingJobService.GetRetryJobsAsync">
+            <summary>
+            Get jobs ready for retry
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadProcessingJobService.UpdateJobAsync(Listenarr.Domain.Downloads.DownloadProcessingJob)">
+            <summary>
+            Update job status
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadProcessingJobService.GetJobAsync(System.String)">
+            <summary>
+            Get job by ID
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadProcessingJobService.GetJobsForDownloadAsync(System.String)">
+            <summary>
+            Get all jobs for a download
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadProcessingJobService.GetStatsAsync">
+            <summary>
+            Get queue statistics
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadProcessingJobService.CleanupOldJobsAsync(System.Int32,System.Threading.CancellationToken)">
+            <summary>
+            Clean up old terminal jobs after the retention window. Active jobs are never eligible,
+            even if they are older than the retention cutoff.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadProcessingJobService.GetRecentActivityAsync(System.Int32)">
+            <summary>
+            Get recent processing activity for monitoring
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadProcessingJobService.ResetStuckJobsAsync(System.Threading.CancellationToken)">
+            <summary>
+            Reset jobs that are stuck 
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Downloads.Contracts.IDownloadService">
+            <summary>
+            Manages download lifecycle including starting, monitoring, and processing downloads
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadService.StartDownloadAsync(Listenarr.Domain.Search.SearchResult,System.String,System.Nullable{System.Int32})">
+            <summary>
+            Starts a download from a search result
+            </summary>
+            <param name="searchResult">The search result to download</param>
+            <param name="downloadClientId">ID of the download client to use</param>
+            <param name="audiobookId">Optional audiobook ID to associate with download</param>
+            <returns>Download ID</returns>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadService.SearchAndDownloadAsync(System.Int32)">
+            <summary>
+            Searches for an audiobook and automatically downloads the best result
+            </summary>
+            <param name="audiobookId">The audiobook ID to search and download</param>
+            <returns>Search and download result details</returns>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadService.SendToDownloadClientAsync(Listenarr.Domain.Search.SearchResult,System.String,System.Nullable{System.Int32})">
+            <summary>
+            Sends a search result to a download client
+            </summary>
+            <param name="searchResult">The search result to download</param>
+            <param name="downloadClientId">Optional download client ID (uses default if not specified)</param>
+            <param name="audiobookId">Optional audiobook ID to associate</param>
+            <returns>Download ID</returns>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadService.RemoveFromQueueAsync(System.String,System.String,System.Boolean)">
+            <summary>
+            Removes a download from the queue
+            </summary>
+            <param name="downloadId">The download ID to remove</param>
+            <param name="downloadClientId">Optional specific client ID</param>
+            <param name="force">If true, removes from database even if client removal fails</param>
+            <returns>True if removed successfully, false otherwise</returns>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadService.ReprocessDownloadAsync(System.String)">
+            <summary>
+            Reprocesses a previously completed download
+            </summary>
+            <param name="downloadId">The download ID to reprocess</param>
+            <returns>Job ID for the reprocessing task, or null if failed</returns>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadService.ReprocessDownloadsAsync(System.Collections.Generic.List{System.String})">
+            <summary>
+            Reprocesses multiple completed downloads
+            </summary>
+            <param name="downloadIds">List of download IDs to reprocess</param>
+            <returns>List of reprocess results</returns>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadService.ReprocessAllCompletedDownloadsAsync(System.Boolean,System.Nullable{System.TimeSpan})">
+            <summary>
+            Reprocesses all completed downloads matching criteria
+            </summary>
+            <param name="includeProcessed">Whether to include already processed downloads</param>
+            <param name="maxAge">Optional maximum age of downloads to reprocess</param>
+            <returns>List of reprocess results</returns>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadService.GetCachedTorrentAsync(System.String)">
+            <summary>
+            Retrieve cached torrent bytes and filename for a given download id if available
+            </summary>
+            <param name="downloadId">The download ID to look up</param>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadService.GetCachedAnnouncesAsync(System.String)">
+            <summary>
+            Retrieve cached announce URLs for a given download id if available
+            </summary>
+            <param name="downloadId">The download ID to look up</param>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IDownloadService.UpdateAsync(Listenarr.Domain.Downloads.Download)">
+            <summary>
+            Allows to modify a download by giving an updated one
+            </summary>
+            <param name="download">The download with updated information</param>
+        </member>
+        <member name="T:Listenarr.Application.Downloads.Contracts.IFileMover">
+            <summary>
+            Handles file manipulation within a destination hierarchy that has already
+            been established by the caller. Implementations must not create missing
+            managed destination parents; library hierarchy creation and enrollment
+            belong to <see cref="T:Listenarr.Application.Audiobooks.Contracts.ILibraryDirectoryOwnershipStore"/>.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IFileMover.PerformActionOn(Listenarr.Domain.Audiobooks.Enumerations.FileAction,System.String,System.String,System.Guid)">
+            <summary>
+            Perform the given action on the given file
+            </summary>
+            <param name="action">What we want to do with the file</param>
+            <param name="source">File</param>
+            <param name="destination">Optional destination of the action</param>
+            <param name="operationId">Stable identifier for a retryable filesystem operation</param>
+            <returns>True in case of success, false otherwise</returns>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IFileMover.PrepareActionForRegistrationAsync(Listenarr.Domain.Audiobooks.Enumerations.FileAction,System.String,System.String,System.Guid)">
+            <summary>
+            Publishes the requested copy or hardlink destination and returns a lease
+            bound to the exact published file generation. Move requests are staged as
+            a copy; callers must retire the source only after durable registration.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IFileMover.PrepareActionForRegistrationAsync(Listenarr.Domain.Audiobooks.Enumerations.FileAction,System.String,System.String,System.Guid,System.String)">
+            <summary>
+            Resumes a registration publication when durable audiobook-file
+            ownership already proves the expected destination generation.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IFileMover.PrepareActionForRegistrationAsync(Listenarr.Domain.Audiobooks.Enumerations.FileAction,System.String,System.String,System.Guid,System.String,Listenarr.Application.Downloads.Contracts.FilePublicationSourceProof)">
+            <summary>
+            Publishes a registration candidate only when the source still matches
+            the exact generation and content proof used to derive the durable operation ID.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IFileMover.PrepareActionForRegistrationDetailedAsync(Listenarr.Application.Downloads.Contracts.FilePublicationPlan,System.String,System.String,System.Guid,System.String,Listenarr.Application.Downloads.Contracts.FilePublicationSourceProof,System.Boolean,System.Nullable{System.Int32})">
+            <summary>
+            Publishes through the explicitly selected durable or additive-only
+            execution mode and reports the effective action and source disposition.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IFileMover.CompletePreparedMoveAsync(System.String,System.String,Listenarr.Application.Audiobooks.Contracts.IAudiobookFileRegistrationLease,System.Guid)">
+            <summary>
+            Completes a staged move by retiring only the verified source generation
+            while preserving the destination generation held by the registration lease.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Downloads.Contracts.IFileNamingService">
+            <summary>
+            Generates file paths using configured naming patterns
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IFileNamingService.GenerateFilePathAsync(Listenarr.Domain.Audiobooks.AudioMetadata,System.String)">
+            <summary>
+            Apply the configured file naming pattern to generate the final file path
+            </summary>
+            <param name="metadata">Audiobook metadata</param>
+            <param name="originalExtension">File extension (e.g., ".m4b", ".mp3")</param>
+            <returns>Full file path using the naming pattern</returns>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IFileNamingService.GenerateFilePathAsync(Listenarr.Domain.Audiobooks.AudioMetadata,System.String,System.String)">
+            <summary>
+            Apply the configured file naming pattern to generate the final file path with a specific output path
+            </summary>
+            <param name="metadata">Audiobook metadata</param>
+            <param name="outputPath">Specific output path to use</param>
+            <param name="originalExtension">File extension (e.g., ".m4b", ".mp3")</param>
+            <returns>Full file path using the naming pattern</returns>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IFileNamingService.ApplyNamingPattern(System.String,System.Collections.Generic.Dictionary{System.String,System.Object},System.Boolean)">
+            <summary>
+            Parse a naming pattern and replace variables with actual values
+            </summary>
+            <param name="pattern">The naming pattern template</param>
+            <param name="variables">Dictionary of variable values</param>
+            <param name="treatAsFilename">Whether to treat as filename (sanitize invalid chars)</param>
+            <returns>Final path with variables replaced</returns>
+        </member>
+        <member name="T:Listenarr.Application.Downloads.Contracts.IFileProcessingService">
+            <summary>
+            Handles file processing, organization, and validation for completed downloads
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IFileProcessingService.ProcessCompletedDownloadAsync(System.String)">
+            <summary>
+            Processes a completed download (moves files, applies metadata)
+            </summary>
+            <param name="downloadId">The download ID to process</param>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IFileProcessingService.OrganizeFileAsync(System.String,Listenarr.Domain.Audiobooks.AudioMetadata)">
+            <summary>
+            Organizes a file using configured naming patterns
+            </summary>
+            <param name="sourceFilePath">Source file path</param>
+            <param name="metadata">Audiobook metadata</param>
+            <returns>Final organized file path</returns>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IFileProcessingService.ValidateFileAsync(System.String)">
+            <summary>
+            Validates that a file is a valid audiobook file
+            </summary>
+            <param name="filePath">Path to the file to validate</param>
+            <returns>True if valid, false otherwise</returns>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IFileProcessingService.CleanupTempFilesAsync">
+            <summary>
+            Cleans up old temporary files
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Downloads.Contracts.FilePublicationSourceProof">
+            <summary>
+            Exact source evidence used to derive and later revalidate a durable file-publication
+            operation. Physical generation alone is insufficient because a downloader may rewrite
+            bytes in place without replacing the filesystem object.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.FilePublicationSourceProof.#ctor(System.String,System.Int64,System.String,Listenarr.Application.Downloads.Contracts.FilePublicationSourceAuthority)">
+            <summary>
+            Exact source evidence used to derive and later revalidate a durable file-publication
+            operation. Physical generation alone is insufficient because a downloader may rewrite
+            bytes in place without replacing the filesystem object.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Downloads.Contracts.IRemotePathMappingService">
+            <summary>
+            Service for managing remote path mappings between download clients and Listenarr.
+            Used to translate file paths when download clients are in different containers/systems
+            with different mount points than Listenarr.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IRemotePathMappingService.GetAllAsync">
+            <summary>
+            Get all remote path mappings
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IRemotePathMappingService.GetByIdAsync(System.Int32)">
+            <summary>
+            Get a specific remote path mapping by ID
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IRemotePathMappingService.GetPathMappingByClientAsync(Listenarr.Domain.Downloads.DownloadClientConfiguration)">
+            <summary>
+            Get all remote path mappings for a specific download client
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IRemotePathMappingService.CreateAsync(Listenarr.Domain.Downloads.RemotePathMapping)">
+            <summary>
+            Create a new remote path mapping
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IRemotePathMappingService.UpdateAsync(Listenarr.Domain.Downloads.RemotePathMapping)">
+            <summary>
+            Update an existing remote path mapping
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IRemotePathMappingService.DeleteAsync(System.Int32)">
+            <summary>
+            Delete a remote path mapping
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.IRemotePathMappingService.TranslatePathAsync(Listenarr.Domain.Downloads.DownloadClientConfiguration,System.String)">
+            <summary>
+            Translate a remote path from a download client to a local path for Listenarr.
+            Finds the best matching path mapping for the given client and applies it.
+            </summary>
+            <param name="client">The download client reporting the path</param>
+            <param name="remotePath">The path as reported by the download client</param>
+            <returns>The translated local path, or the original path if no mapping matches.</returns>
+            <exception cref="T:System.InvalidOperationException">
+            A matching mapping exists but its local side is unavailable or unsafe on this host.
+            </exception>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.Repositories.IDownloadProcessingJobRepository.GetJobsByStatusAsync(Listenarr.Domain.Downloads.ProcessingJobStatus,System.Threading.CancellationToken)">
+            <summary>
+            List of all pending jobs with the given status
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.Repositories.IDownloadProcessingJobRepository.DeleteCompletedBeforeAsync(System.Collections.Generic.IReadOnlyCollection{Listenarr.Domain.Downloads.ProcessingJobStatus},System.DateTime,System.Threading.CancellationToken)">
+            <summary>
+            Deletes processing jobs in the supplied terminal statuses whose completion timestamp is
+            older than <paramref name="cutoffUtc" />, returning the number of removed rows.
+            Retention policy stays in the application service; the repository only performs the
+            persistence operation so future contributors do not accidentally delete active jobs here.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.Repositories.IDownloadRepository.GetCompletionCandidatesAsync(System.Int32)">
+            <summary>Returns downloads in Completed/ImportPending/Processing status ordered by CompletedAt, for processing job creation.</summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.Repositories.IDownloadRepository.GetActiveAsync">
+            <summary>
+            Get all active downloads from database
+            Include: 
+            - Queued, Downloading, Paused, Processing (actively being monitored)
+            - Completed without FinalPath (completed in client but not yet imported)
+            - ImportPending without FinalPath (import attempted but still unresolved)
+            - Moved with DownloadClientId (imported but deferred client removal pending;
+              we keep polling so CanBeRemoved metadata stays fresh for ProcessDeferredRemovalsAsync)
+            Exclude:
+            - ImportBlocked (blocked due to repeated failures, no point in retrying)
+            - Failed, Cancelled (terminal states)
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.Repositories.IDownloadRepository.GetRecentAsync(System.Int32)">
+            <summary>Returns the most recent <paramref name="count"/> downloads ordered by StartedAt descending.</summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Contracts.Repositories.IDownloadRepository.GetActiveAudiobookIdsAsync(System.Collections.Generic.IEnumerable{Listenarr.Domain.Downloads.DownloadStatus})">
+            <summary>Returns distinct audiobook IDs for downloads whose status is in <paramref name="statuses"/>.</summary>
+        </member>
+        <member name="T:Listenarr.Application.Downloads.Import.DownloadValidationPipeline">
+            <summary>
+            Stage 6: Three-phase validation pipeline for processing completed downloads
+            
+            Phase 1 - Check: Validate download is complete and ready
+              - Verify files exist on disk
+              - Check file integrity (size, format)
+              - Validate download client reports completion
+              - Ensure no partial downloads
+            
+            Phase 2 - Import: Process and move files
+              - Extract archives if needed
+              - Apply file naming patterns
+              - Move/copy to destination folder
+              - Update database records
+            
+            Phase 3 - Verify: Confirm import success
+              - Verify files at destination
+              - Validate database consistency
+              - Mark download as imported
+              - Cleanup source files (optional)
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Import.DownloadValidationPipeline.ExecutePipelineAsync(Listenarr.Domain.Downloads.DownloadClientItem,System.Nullable{System.Guid},System.Threading.CancellationToken)">
+            <summary>
+            Execute the complete validation pipeline
+            Returns true if all phases succeed, false otherwise
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Import.DownloadValidationPipeline.CheckPhaseAsync(Listenarr.Domain.Downloads.DownloadClientItem,System.Threading.CancellationToken)">
+            <summary>
+            Phase 1: Check - Validate download is complete and ready
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Import.DownloadValidationPipeline.ImportPhaseAsync(Listenarr.Domain.Downloads.DownloadClientItem,System.Nullable{System.Guid},System.Threading.CancellationToken)">
+            <summary>
+            Phase 2: Import - Process and move files
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Import.DownloadValidationPipeline.VerifyPhaseAsync(Listenarr.Domain.Downloads.DownloadClientItem,System.String,System.Threading.CancellationToken)">
+            <summary>
+            Phase 3: Verify - Confirm import success
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Downloads.Import.ValidationResult">
+            <summary>
+            Result of the complete validation pipeline
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Downloads.Import.PhaseResult">
+            <summary>
+            Result of a single pipeline phase
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Downloads.Import.ImportPhaseResult">
+            <summary>
+            Result of the import phase (includes imported path)
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Downloads.Processing.DownloadHashRetrievalService">
+            <summary>
+            Stage 4: Hash Retrieval Service with exponential backoff
+            
+            Problem: When a torrent/NZB is sent to a download client, the hash/ID isn't
+            immediately available. The client needs time to process the file.
+            
+            Solution: Retry with exponential backoff:
+            - 1st retry: 2 seconds after grab
+            - 2nd retry: 4 seconds (2^2)
+            - 3rd retry: 8 seconds (2^3)
+            - 4th retry: 16 seconds (2^4)
+            - 5th retry: 30 seconds (capped at 30s max)
+            - Maximum 10 retries over 60 seconds total
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Processing.DownloadHashRetrievalService.TryRetrieveHashAsync(Listenarr.Domain.Downloads.DownloadClientItemQuery,Listenarr.Domain.Downloads.DownloadClientConfiguration,System.Threading.CancellationToken)">
+            <summary>
+            Attempt to retrieve download hash/ID from client for recently grabbed downloads
+            Returns the DownloadId (hash) if found, null otherwise
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Processing.DownloadHashRetrievalService.GetPendingHashRetrievalsAsync(System.Threading.CancellationToken)">
+            <summary>
+            Get downloads that need hash retrieval (grabbed but no DownloadId yet)
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Downloads.Processing.DownloadProcessingJobService">
+            <summary>
+            Service for managing download post-processing queue with retry capabilities
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Processing.DownloadProcessingJobService.#ctor(Listenarr.Application.Downloads.Contracts.Repositories.IDownloadProcessingJobRepository,Microsoft.Extensions.Logging.ILogger{Listenarr.Application.Downloads.Processing.DownloadProcessingJobService},System.TimeProvider)">
+            <summary>
+            Service for managing download post-processing queue with retry capabilities
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Processing.DownloadProcessingJobService.ResetStuckJobsAsync(System.Threading.CancellationToken)">
+            <summary>
+            Reset jobs that were stuck in Processing status from a previous session (e.g., after crash or restart).
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Downloads.Processing.DownloadStateMachine">
+            <summary>
+            Stage 5: Explicit state machine for download status transitions
+            
+            State Flow:
+            1. Grabbed (initial) → Queued (client accepts)
+            2. Queued → Downloading (client starts download)
+            3. Downloading → Completed (download finishes)
+            4. Completed → Check (validation phase - Stage 6)
+            5. Check → Import (processing phase - Stage 6)
+            6. Import → Verify (final verification - Stage 6)
+            7. Verify → Imported (terminal success state)
+            
+            Error states:
+            - Any state → Failed (download/import error)
+            - Any state → Warning (recoverable issue)
+            
+            Special states:
+            - Paused (user action, can resume)
+            - Checking (torrent checking)
+            - Removed (cleanup, terminal state)
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Processing.DownloadStateMachine.#ctor(Microsoft.Extensions.Logging.ILogger{Listenarr.Application.Downloads.Processing.DownloadStateMachine},Listenarr.Application.Downloads.Contracts.Repositories.IDownloadHistoryRepository)">
+            <summary>
+            Stage 5: Explicit state machine for download status transitions
+            
+            State Flow:
+            1. Grabbed (initial) → Queued (client accepts)
+            2. Queued → Downloading (client starts download)
+            3. Downloading → Completed (download finishes)
+            4. Completed → Check (validation phase - Stage 6)
+            5. Check → Import (processing phase - Stage 6)
+            6. Import → Verify (final verification - Stage 6)
+            7. Verify → Imported (terminal success state)
+            
+            Error states:
+            - Any state → Failed (download/import error)
+            - Any state → Warning (recoverable issue)
+            
+            Special states:
+            - Paused (user action, can resume)
+            - Checking (torrent checking)
+            - Removed (cleanup, terminal state)
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Processing.DownloadStateMachine.TransitionAsync(System.String,Listenarr.Domain.Downloads.DownloadItemStatus,Listenarr.Domain.Downloads.DownloadItemStatus,Listenarr.Domain.ActivityHistory.DownloadHistoryEventType,System.Nullable{System.Guid},System.String,System.String,Listenarr.Domain.Downloads.DownloadProtocol,System.String,System.String,System.String,System.Collections.Generic.Dictionary{System.String,System.Object},System.Threading.CancellationToken)">
+            <summary>
+            Validate and execute a state transition
+            Returns true if transition is valid and executed, false otherwise
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Processing.DownloadStateMachine.IsValidTransition(Listenarr.Domain.Downloads.DownloadItemStatus,Listenarr.Domain.Downloads.DownloadItemStatus)">
+            <summary>
+            Check if a state transition is valid
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Processing.DownloadStateMachine.GetCurrentStateAsync(System.String,System.Threading.CancellationToken)">
+            <summary>
+            Get the current state of a download from history
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Processing.DownloadStateMachine.GetValidNextStates(Listenarr.Domain.Downloads.DownloadItemStatus)">
+            <summary>
+            Get all valid next states from a given state
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Processing.DownloadStateMachine.IsTerminalState(Listenarr.Domain.Downloads.DownloadItemStatus)">
+            <summary>
+            Check if a download has reached a terminal state
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Processing.DownloadStateMachine.GetTransitionHistoryAsync(System.String,System.Threading.CancellationToken)">
+            <summary>
+            Get state transition history for a download
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Processing.DownloadStateMachine.ValidateTransitionSequence(System.Collections.Generic.IEnumerable{Listenarr.Domain.Downloads.DownloadItemStatus})">
+            <summary>
+            Validate a complete state transition sequence
+            Useful for testing and debugging
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Downloads.Queue.DownloadQueueService">
+            <summary>
+            Provides download queues from download clients
+            Cache results for efficiency
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Queue.DownloadQueueService.#ctor(Microsoft.Extensions.Caching.Memory.IMemoryCache,Listenarr.Application.Configuration.Contracts.IConfigurationService,Listenarr.Application.Downloads.Contracts.Repositories.IDownloadRepository,Listenarr.Application.Downloads.Queue.DownloadQueueCandidateLoader,Listenarr.Application.Downloads.Queue.DownloadClientQueuePoller,Microsoft.Extensions.Logging.ILogger{Listenarr.Application.Downloads.Queue.DownloadQueueService})">
+            <summary>
+            Provides download queues from download clients
+            Cache results for efficiency
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Downloads.Submission.DirectDownloadMetadataKeys">
+            <summary>
+            Persisted metadata keys used by the internal direct-download pipeline.
+            Keep these keys centralized because application creates the DDL row while
+            infrastructure later reads the same row to perform the trusted transfer.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Submission.DownloadService.GetCachedTorrentAsync(System.String)">
+            <summary>
+            Retrieve cached torrent bytes and filename for a given download id if available
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Downloads.Submission.DownloadService.GetCachedAnnouncesAsync(System.String)">
+            <summary>
+            Retrieve cached announce URLs for a given download id if available
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Extensions.JsonExtensions">
+            <summary>
+            Extension methods for System.Text.Json types
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Extensions.JsonExtensions.GetPropertyOrDefault``1(System.Text.Json.JsonElement,System.String,``0)">
+            <summary>
+            Gets a property value from a JsonElement, returning defaultValue if the property doesn't exist or is null.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Mapping.QueueItemConverter.MapDownloadProgress(Listenarr.Domain.Downloads.Download,System.Nullable{System.Double},System.Nullable{System.Int64},System.String,System.Nullable{System.Int64},System.Nullable{System.Int64},System.Boolean)">
+            <summary>
+            Used for old adapter implementation
+            Returns a download updated with the given values
+            </summary>
+            <param name="download"></param>
+            <param name="progress"></param>
+            <param name="amountLeft"></param>
+            <param name="clientState"></param>
+            <param name="totalSize"></param>
+            <param name="downloadedSize"></param>
+            <param name="hasReliableSize"></param>
+            <returns></returns>
+        </member>
+        <member name="M:Listenarr.Application.Metadata.Audible.AudibleService.GetBooksByAuthorAsinAsync(System.String,System.Int32,System.Int32,System.String,System.String)">
+            <summary>
+            Fetches books for a given author ASIN using the /author/books/[ASIN] endpoint.
+            </summary>
+            <param name="authorAsin">The ASIN of the author.</param>
+            <param name="page">Page number (default 1).</param>
+            <param name="limit">Number of results per page (default 50).</param>
+            <param name="region">Region (default "us").</param>
+            <param name="language">Optional language filter.</param>
+            <returns>AudibleSearchResponse containing books by the author.</returns>
+        </member>
+        <member name="M:Listenarr.Application.Metadata.Audible.AudibleService.LookupAuthorAsync(System.String,System.String)">
+            <summary>
+            Lookup a single author by name using the Audible /author endpoint and return basic info (ASIN + image if available).
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Metadata.Audible.AudibleService.GetAuthorByAsinAsync(System.String,System.String)">
+            <summary>
+            Lookup a single author by ASIN using the Audible /author/{asin} endpoint.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Metadata.Audible.AudibleService.RemoveDiacritics(System.String)">
+            <summary>
+            Strips diacritical marks (accents) from a string so that characters
+            like Å → A, ä → a, ö → o, etc.  The Audible API returns poor or no
+            results when the query contains non-ASCII diacritics, so we normalize
+            before sending the request.  Result metadata still contains the
+            correct accented characters from the API response.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Metadata.Audnexus.AudnexusBookResponse">
+            <summary>
+            Response from Audnexus book endpoint
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Metadata.Audnexus.AudnexusAuthorSearchResult">
+            <summary>
+            Response from Audnexus author search endpoint
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Metadata.Audnexus.AudnexusAuthorResponse">
+            <summary>
+            Response from Audnexus author endpoint
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Metadata.Audnexus.AudnexusChapterResponse">
+            <summary>
+            Response from Audnexus chapters endpoint
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Metadata.Contracts.IMetadataService">
+            <summary>
+            Provides metadata retrieval and file tagging for audiobook files
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Metadata.Contracts.IMetadataService.FetchMetadataAsync(Listenarr.Domain.Downloads.DownloadProcessingJob,Listenarr.Domain.Downloads.Download,Listenarr.Domain.Audiobooks.Audiobook,System.Threading.CancellationToken)">
+            <summary>
+            Retrieve metadata for the file related to the given job
+            </summary>
+            <param name="job">Job to process metadata for</param>
+            <param name="download">Related download if any</param>
+            <param name="audiobook">Related audiobook if any</param>
+            <param name="cancellationToken"></param>
+            <returns>Compiled metadata from all known sources</returns>
+        </member>
+        <member name="M:Listenarr.Application.Metadata.Contracts.IMetadataService.GetMetadataAsync(System.String,System.String,System.String)">
+            <summary>
+            Gets metadata from online sources
+            </summary>
+            <param name="title">The audiobook title</param>
+            <param name="artist">Optional artist/author name</param>
+            <param name="isbn">Optional ISBN</param>
+            <returns>Audio metadata or null if not found</returns>
+        </member>
+        <member name="M:Listenarr.Application.Metadata.Contracts.IMetadataService.ExtractFileMetadataAsync(System.String)">
+            <summary>
+            Extracts metadata from an audio file using ffprobe
+            </summary>
+            <param name="filePath">Path to the audio file</param>
+            <returns>Extracted audio metadata, or null if extraction failed</returns>
+        </member>
+        <member name="M:Listenarr.Application.Metadata.Contracts.IMetadataService.ExtractFileMetadataAsync(Listenarr.Application.Metadata.Contracts.MetadataFileSource)">
+            <summary>
+            Extracts metadata through a stable read path while deriving fallback
+            identity from the separate public path.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Metadata.Contracts.IMetadataService.ApplyMetadataAsync(System.String,Listenarr.Domain.Audiobooks.AudioMetadata)">
+            <summary>
+            Applies metadata tags to an audio file
+            </summary>
+            <param name="filePath">Path to the audio file</param>
+            <param name="metadata">Metadata to apply</param>
+        </member>
+        <member name="M:Listenarr.Application.Metadata.Contracts.IMetadataService.WriteAsinTagAsync(System.String,System.String)">
+            <summary>
+            Writes the ASIN to the audio file's embedded tags. No-op if filePath or asin is null/empty.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Metadata.Contracts.IMetadataService.WriteAsinTagAsync(Listenarr.Application.Audiobooks.Contracts.IAudiobookFileRegistrationLease,System.String)">
+            <summary>
+            Writes the ASIN through a generation-bound registration lease so a
+            replacement pathname cannot receive metadata intended for the
+            published audiobook file.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Metadata.Contracts.IMetadataService.DownloadCoverArtAsync(System.String)">
+            <summary>
+            Downloads cover art image from URL
+            </summary>
+            <param name="coverArtUrl">URL of the cover art image</param>
+            <returns>Image data as byte array or null if failed</returns>
+        </member>
+        <member name="T:Listenarr.Application.Metadata.Core.AsinLookupService">
+            <summary>
+            ISBN-to-ASIN resolver backed by metadata providers.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Metadata.Core.AudiobookMetadataService">
+            <summary>
+            Routes audiobook metadata lookups across configured providers.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Notifications.Contracts.INotificationService">
+            <summary>
+            Sends notifications via configured channels (webhooks, email, etc.)
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Notifications.Contracts.INotificationService.OnDownloadImportedAsync(Listenarr.Domain.Downloads.Download)">
+            <summary>
+            Sends a notification when a download completes successfully
+            </summary>
+            <param name="download">The completed download</param>
+        </member>
+        <member name="M:Listenarr.Application.Notifications.Contracts.INotificationService.OnDownloadFailedAsync(Listenarr.Domain.Downloads.Download)">
+            <summary>
+            Sends a notification when a download fails
+            </summary>
+            <param name="download">The failed download</param>
+        </member>
+        <member name="M:Listenarr.Application.Notifications.Contracts.INotificationService.SendSystemNotificationAsync(System.String,System.String)">
+            <summary>
+            Sends a general system notification
+            </summary>
+            <param name="title">Notification title</param>
+            <param name="message">Notification message</param>
+        </member>
+        <member name="M:Listenarr.Application.Notifications.Contracts.INotificationService.SendNotificationAsync(System.String,System.Object,System.String,System.Collections.Generic.List{System.String})">
+            <summary>
+            Sends a notification to a specific webhook
+            </summary>
+            <param name="trigger">The event trigger name</param>
+            <param name="data">The notification data payload</param>
+            <param name="webhookUrl">The webhook URL to send to</param>
+            <param name="enabledTriggers">List of enabled triggers for this webhook</param>
+        </member>
+        <member name="T:Listenarr.Application.Notifications.Payloads.INotificationPayloadBuilder">
+            <summary>
+            Abstraction for building notification payloads and preparing attachments.
+            Implementations should contain only logic for payload construction and attachment retrieval.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Notifications.Payloads.NotificationAttachmentInfo">
+            <summary>
+            Public DTO used by DI-friendly payload builders to describe an attachment prepared for notifications.
+            Kept minimal and immutable for easy testing.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Notifications.Payloads.NotificationPayloadBuilder">
+            <summary>
+            Helper responsible for building Discord payloads (embeds / content) and preparing attachment metadata.
+            This extracts payload construction from NotificationService to keep that class focused on delivery concerns.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Notifications.Payloads.NotificationPayloadBuilderAdapter">
+            <summary>
+            Lightweight adapter that exposes the existing static NotificationPayloadBuilder
+            via the INotificationPayloadBuilder interface so it can be injected and mocked.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Notifications.Progress.SearchProgressReporter">
+            <summary>
+            Handles broadcasting search progress updates to connected realtime clients.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Notifications.Progress.SearchProgressReporter.BroadcastAsync(System.String,System.String)">
+            <summary>
+            Broadcasts a search progress message to all connected realtime clients.
+            </summary>
+            <param name="message">The progress message to broadcast</param>
+            <param name="asin">Optional ASIN associated with this progress update</param>
+        </member>
+        <member name="T:Listenarr.Application.Realtime.Contracts.IDownloadPushService">
+            <summary>
+            Service that receives pushed download updates from clients, broadcasts them
+            and keeps a short-lived cache of recently pushed download ids so we
+            can avoid re-broadcasting the same updates.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Realtime.Contracts.IDownloadPushService.HandlePushAsync(Listenarr.Domain.Downloads.Download,System.Threading.CancellationToken)">
+            <summary>
+            Accept a pushed download, broadcast it to connected clients and record it in the recent cache.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Realtime.Contracts.IDownloadPushService.HandlePushAsync(System.Collections.Generic.List{Listenarr.Domain.Downloads.Download},System.Threading.CancellationToken)">
+            <summary>
+            Accept pushed downloads, broadcast them to connected clients and record them in the recent cache.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Realtime.Contracts.IToastService.PublishNotificationAsync(System.String,System.String,System.String,System.Nullable{System.Int32})">
+            <summary>
+            Publish a notification to the activity dropdown without triggering a popup toast message.
+            This is useful for server-driven events where clients already display context-specific toasts
+            (eg. when broadcasting an IndexersUpdated event the client will show a toast, so the server
+            should only create a notification to populate the activity bell).
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Search.Audible.AsinCandidateCollection">
+            <summary>
+            Contains collected ASIN candidates and associated metadata.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Search.Audible.AsinCandidateCollector">
+            <summary>
+            Collects ASIN candidates from OpenLibrary and other non-scraping sources.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Audible.AsinCandidateCollector.CollectCandidatesAsync(System.String,System.Boolean,System.Threading.CancellationToken)">
+            <summary>
+            Collects ASIN candidates from non-scraping sources.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Search.Audible.AsinEnricher">
+            <summary>
+            Handles concurrent enrichment of ASINs with metadata from multiple sources.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Audible.AsinEnricher.EnrichAsinsAsync(System.Collections.Generic.List{System.String},System.Collections.Generic.Dictionary{System.String,System.ValueTuple{System.String,System.String,System.String,System.String}},System.Collections.Generic.Dictionary{System.String,System.String},System.Collections.Generic.Dictionary{System.String,Listenarr.Application.Search.Models.OpenLibraryBook},System.Collections.Generic.List{Listenarr.Domain.Configuration.ApiConfiguration},System.String,System.String,System.Threading.CancellationToken)">
+            <summary>
+            Enriches ASINs concurrently with metadata from configured sources.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Search.Audible.EnrichmentResult">
+            <summary>
+            Result of ASIN enrichment process.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Audible.EnrichmentResult.#ctor(System.Collections.Generic.List{Listenarr.Domain.Search.SearchResult},System.Collections.Generic.List{System.String},System.Collections.Concurrent.ConcurrentDictionary{System.String,System.String})">
+            <summary>
+            Result of ASIN enrichment process.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Search.Audible.AsinSearchHandler">
+            <summary>
+            Handles direct ASIN queries with metadata-first approach.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Audible.AsinSearchHandler.SearchByAsinAsync(System.String,System.Collections.Generic.List{Listenarr.Domain.Configuration.ApiConfiguration},System.String,System.String,System.Threading.CancellationToken)">
+            <summary>
+            Searches for a specific ASIN using the following workflow:
+            1. Audible catalog metadata (primary)
+            2. Audnexus fallback (if configured)
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Search.Contracts.IAudnexusService">
+            <summary>
+            Interface for AudnexusService to allow easier testing and DI.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Search.Contracts.IIndexerSearchProvider">
+            <summary>
+            Defines a contract for indexer-specific search implementations.
+            Each indexer type (Torznab, MyAnonamouse, Internet Archive, etc.) implements this interface.
+            </summary>
+        </member>
+        <member name="P:Listenarr.Application.Search.Contracts.IIndexerSearchProvider.IndexerType">
+            <summary>
+            Gets the indexer type that this provider handles.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Contracts.IIndexerSearchProvider.SearchAsync(Listenarr.Domain.Search.Indexer,System.String,System.String,Listenarr.Application.Search.Core.SearchRequest)">
+            <summary>
+            Performs a search on the specific indexer.
+            </summary>
+            <param name="indexer">The indexer configuration.</param>
+            <param name="query">The search query.</param>
+            <param name="category">Optional category filter.</param>
+            <param name="request">Optional additional request context.</param>
+            <returns>List of search results from the indexer.</returns>
+        </member>
+        <member name="T:Listenarr.Application.Search.Contracts.IOpenLibraryService">
+            <summary>
+            Searches Open Library for book metadata
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Contracts.IOpenLibraryService.GetIsbnsForTitleAsync(System.String,System.String)">
+            <summary>
+            Gets ISBNs for a book by title and author
+            </summary>
+            <param name="title">Book title</param>
+            <param name="author">Optional author name</param>
+            <returns>List of ISBNs</returns>
+        </member>
+        <member name="M:Listenarr.Application.Search.Contracts.IOpenLibraryService.SearchBooksAsync(System.String,System.String,System.Int32)">
+            <summary>
+            Searches for books in Open Library
+            </summary>
+            <param name="title">Book title</param>
+            <param name="author">Optional author name</param>
+            <param name="limit">Maximum number of results</param>
+            <returns>Search response with book results</returns>
+        </member>
+        <member name="T:Listenarr.Application.Search.Contracts.ISearchResultFilter">
+            <summary>
+            Interface for filtering search results based on specific criteria.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Contracts.ISearchResultFilter.ShouldFilter(Listenarr.Domain.Search.SearchResult)">
+            <summary>
+            Determines if the result should be filtered out (excluded).
+            </summary>
+            <param name="result">The search result to evaluate</param>
+            <returns>True if the result should be filtered out, false to keep it</returns>
+        </member>
+        <member name="P:Listenarr.Application.Search.Contracts.ISearchResultFilter.FilterReason">
+            <summary>
+            Reason why the result was filtered (for logging/debugging).
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Search.Contracts.ISearchService">
+            <summary>
+            Provides search functionality across multiple indexers and metadata sources
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Contracts.ISearchService.SearchAsync(System.String,System.String,System.Collections.Generic.List{System.String},Listenarr.Domain.Search.SearchSortBy,Listenarr.Domain.Search.SearchSortDirection,System.Boolean)">
+            <summary>
+            Searches configured indexers for audiobook content
+            </summary>
+            <param name="query">Search query string</param>
+            <param name="category">Optional category filter</param>
+            <param name="apiIds">Optional list of specific API IDs to search</param>
+            <param name="sortBy">Sort results by seeders, peers, size, or age</param>
+            <param name="sortDirection">Sort direction (ascending or descending)</param>
+            <param name="isAutomaticSearch">Whether this is an automatic search (affects logging)</param>
+            <returns>List of search results from all configured indexers</returns>
+        </member>
+        <member name="M:Listenarr.Application.Search.Contracts.ISearchService.IntelligentSearchAsync(System.String,System.Int32,System.Int32,System.String,System.Boolean,System.Double,System.String,System.String,System.Threading.CancellationToken)">
+            <summary>
+            Performs intelligent search with metadata enrichment
+            </summary>
+            <param name="query">Search query string</param>
+            <param name="candidateLimit">Maximum number of ASIN candidates to collect (default 50)</param>
+            <param name="returnLimit">Maximum number of results to return (default 10)</param>
+            <param name="containmentMode">Containment mode: Strict|Relaxed|Off</param>
+            <param name="requireAuthorAndPublisher">Whether both author and publisher are required</param>
+            <param name="fuzzyThreshold">Similarity threshold used for fuzzy matching (0.0 - 1.0)</param>
+            <param name="region">Region code to prefer when querying metadata providers (default: us)</param>
+            <param name="language">Optional language code to filter metadata results (e.g. en, de)</param>
+            <param name="ct">Cancellation token to cancel the intelligent search operation.</param>
+            <returns>Search results enriched with metadata from configured sources</returns>
+        </member>
+        <member name="M:Listenarr.Application.Search.Contracts.ISearchService.SearchByApiAsync(System.String,System.String,System.String)">
+            <summary>
+            Searches a specific API/indexer by ID
+            </summary>
+            <param name="apiId">The API configuration ID to search</param>
+            <param name="query">Search query string</param>
+            <param name="category">Optional category filter</param>
+            <returns>Search results from the specified API</returns>
+        </member>
+        <member name="M:Listenarr.Application.Search.Contracts.ISearchService.SearchIndexerResultsAsync(System.String,System.String,System.String,Listenarr.Application.Search.Core.SearchRequest)">
+            <summary>
+            Search a specific indexer and return raw indexer search results (IndexerSearchResult) for indexer-specific consumers.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Contracts.ISearchService.TestApiConnectionAsync(System.String)">
+            <summary>
+            Tests connectivity and authentication for a specific API
+            </summary>
+            <param name="apiId">The API configuration ID to test</param>
+            <returns>True if connection successful, false otherwise</returns>
+        </member>
+        <member name="M:Listenarr.Application.Search.Contracts.ISearchService.SearchIndexersAsync(System.String,System.String,Listenarr.Domain.Search.SearchSortBy,Listenarr.Domain.Search.SearchSortDirection,System.Boolean,Listenarr.Application.Search.Core.SearchRequest)">
+            <summary>
+            Searches configured indexers (excludes metadata sources)
+            </summary>
+            <param name="query">Search query string</param>
+            <param name="category">Optional category filter</param>
+            <param name="sortBy">Sort results by seeders, peers, size, or age</param>
+            <param name="sortDirection">Sort direction (ascending or descending)</param>
+            <param name="isAutomaticSearch">Whether this is an automatic search</param>
+            <param name="request">Optional request object to pass indexer-specific parameters</param>
+            <returns>List of search results from indexers only</returns>
+        </member>
+        <member name="M:Listenarr.Application.Search.Contracts.ISearchService.GetEnabledMetadataSourcesAsync">
+            <summary>
+            Gets all enabled metadata sources (Audible, Audnexus, OpenLibrary, etc.)
+            </summary>
+            <returns>List of enabled metadata source configurations</returns>
+        </member>
+        <member name="T:Listenarr.Application.Search.Core.SearchConfiguration">
+            <summary>
+            Encapsulates all search configuration parameters.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Search.Core.SearchValidation">
+            <summary>
+            Provides validation and filtering logic for search results and ASINs.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Core.SearchValidation.IsValidAsin(System.String)">
+            <summary>
+            Validates Amazon ASIN format: 10 characters, alphanumeric, starting with B0 or digit.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Core.SearchValidation.IsTitleNoise(System.String)">
+            <summary>
+            Detects if a title is navigation noise, UI elements, or invalid content.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Core.SearchValidation.IsPromotionalTitle(System.String)">
+            <summary>
+            Detects promotional titles like "Unlock 15% savings" or "Visit the Store".
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Core.SearchValidation.IsAuthorNoise(System.String)">
+            <summary>
+            Detects if author field contains noise or navigation elements.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Core.SearchValidation.IsProductLikeTitle(System.String)">
+            <summary>
+            Heuristic: detects product-like titles that are unlikely to be audiobooks.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Core.SearchValidation.IsSellerArtist(System.String)">
+            <summary>
+            Heuristic: detects if the artist field refers to a store/seller rather than an author.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Core.SearchValidation.IsKindleEdition(System.String)">
+            <summary>
+            Detects if a title contains "Kindle Edition" indicating it's an ebook, not an audiobook.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Core.SearchValidation.IsLikelyAudiobook(Listenarr.Domain.Search.SearchResult)">
+            <summary>
+            Conservative heuristic: determines whether a SearchResult looks like a genuine audiobook.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Search.Filters.AudiobookOnlyFilter">
+            <summary>
+            Filters out clearly non-audio product pages (paperback/hardcover/kindle) unless
+            there is explicit evidence this is an audiobook (runtime, narrator, or trusted metadata source).
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Search.Filters.KindleEditionFilter">
+            <summary>
+            Filters out Kindle Edition ebooks which are not audiobooks.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Search.Filters.MissingInformationFilter">
+            <summary>
+            Filters out results with missing critical information (author or title).
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Search.Filters.ProductLikeTitleFilter">
+            <summary>
+            Filters out results that look like physical products or have seller-like authors.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Search.Filters.PromotionalTitleFilter">
+            <summary>
+            Filters out promotional or noise titles like "Best of", "Collection", etc.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Search.Filters.SearchResultFilterPipeline">
+            <summary>
+            Applies a pipeline of filters to search results.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Filters.SearchResultFilterPipeline.ApplyFilters(System.Collections.Generic.List{Listenarr.Domain.Search.SearchResult},System.Boolean)">
+            <summary>
+            Filters a list of search results through all registered filters.
+            </summary>
+            <param name="results">Results to filter</param>
+            <param name="logFilteredResults">Whether to log filtered results</param>
+            <returns>Filtered list with unwanted results removed</returns>
+        </member>
+        <member name="M:Listenarr.Application.Search.Filters.SearchResultFilterPipeline.WouldFilter(Listenarr.Domain.Search.SearchResult,System.String@)">
+            <summary>
+            Checks if a single result would be filtered.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Search.Metadata.MetadataConverters">
+            <summary>
+            Converts external metadata API responses to internal AudibleBookMetadata and SearchResult models.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Metadata.MetadataConverters.ConvertAudibleToMetadata(Listenarr.Application.Metadata.Audible.AudibleBookResponse,System.String,System.String)">
+            <summary>
+            Converts Audible API response to AudibleBookMetadata.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Metadata.MetadataConverters.ConvertAudnexusToMetadata(Listenarr.Application.Metadata.Audnexus.AudnexusBookResponse,System.String,System.String)">
+            <summary>
+            Converts Audnexus API response to AudibleBookMetadata.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Metadata.MetadataConverters.ConvertMetadataToSearchResultAsync(Listenarr.Domain.Audiobooks.AudibleBookMetadata,System.String,System.String,System.String,System.String,System.String)">
+            <summary>
+            Converts AudibleBookMetadata to SearchResult with fallback handling for missing fields.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Metadata.MetadataConverters.ConvertMetadataToMetadataSearchResultAsync(Listenarr.Domain.Audiobooks.AudibleBookMetadata,System.String,System.String,System.String,System.String,System.String)">
+            <summary>
+            Converts AudibleBookMetadata to MetadataSearchResult with fallback handling for missing fields.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Search.Metadata.MetadataMerger">
+            <summary>
+            Handles merging and population of metadata from various sources (search results, scraped data, API responses).
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Metadata.MetadataMerger.MergeMetadata(Listenarr.Domain.Audiobooks.AudibleBookMetadata,Listenarr.Domain.Audiobooks.AudibleBookMetadata)">
+            <summary>
+            Merges data from source metadata into target metadata, filling in missing fields.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Search.Scoring.SearchResultScorerService">
+            <summary>
+            Computes relevance scores for search results based on multiple factors.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Scoring.SearchResultScorerService.ScoreResult(Listenarr.Domain.Search.SearchResult,System.String,System.Double,System.Double)">
+            <summary>
+            Computes a comprehensive relevance score for a search result.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Search.Scoring.ScoredSearchResult">
+            <summary>
+            A search result with computed relevance scores.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Scoring.ScoredSearchResult.#ctor(Listenarr.Domain.Search.SearchResult,System.Double,System.Double,System.Double,System.String)">
+            <summary>
+            A search result with computed relevance scores.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Search.Scoring.SearchResultSortingService">
+            <summary>
+            Applies user-facing search result ordering without making SearchService own every sorting rule.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Search.Strategies.AudibleMetadataStrategy">
+            <summary>
+            Fetches metadata from the Audible-backed catalog provider.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Search.Strategies.AudnexusStrategy">
+            <summary>
+            Fetches metadata from Audnexus API (audnex.us).
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Search.Strategies.IMetadataStrategy">
+            <summary>
+            Strategy for fetching metadata from different sources (Audible, Audnexus, scrapers, etc.).
+            </summary>
+        </member>
+        <member name="P:Listenarr.Application.Search.Strategies.IMetadataStrategy.SourceName">
+            <summary>
+            Name of the metadata source (e.g., "Audible", "Audnexus").
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Strategies.IMetadataStrategy.CanHandle(Listenarr.Domain.Configuration.ApiConfiguration)">
+            <summary>
+            Checks if this strategy can handle the given metadata source.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Strategies.IMetadataStrategy.FetchMetadataAsync(System.String,Listenarr.Domain.Configuration.ApiConfiguration,System.String,System.String)">
+            <summary>
+            Attempts to fetch metadata for the given ASIN.
+            </summary>
+            <param name="asin">The ASIN to fetch metadata for</param>
+            <param name="source">The metadata source configuration</param>
+            <param name="originalSource">Original source where the ASIN was found (Amazon/Audible)</param>
+            <param name="region">Requested marketplace region for region-specific providers</param>
+            <returns>Metadata if successful, null otherwise</returns>
+        </member>
+        <member name="T:Listenarr.Application.Search.Strategies.MetadataStrategyCoordinator">
+            <summary>
+            Coordinates metadata fetching across multiple strategies in priority order.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.Search.Strategies.MetadataStrategyCoordinator.FetchMetadataAsync(System.String,System.Collections.Generic.List{Listenarr.Domain.Configuration.ApiConfiguration},System.String,System.String)">
+            <summary>
+            Attempts to fetch metadata from configured sources using registered strategies.
+            </summary>
+            <param name="asin">The ASIN to fetch metadata for</param>
+            <param name="metadataSources">List of metadata sources to try in order</param>
+            <param name="originalSource">Original source where ASIN was found (Amazon/Audible)</param>
+            <param name="region">Requested marketplace region for region-specific providers</param>
+            <returns>Tuple of (metadata, sourceName) if successful, (null, null) otherwise</returns>
+        </member>
+        <member name="M:Listenarr.Application.Security.Contracts.ILoginRateLimiter.GetSecondsUntilUnblock(System.String)">
+            <summary>
+            If the key is blocked, returns remaining block duration in seconds; otherwise 0.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.Security.Identity.ConditionalSessionService">
+            <summary>
+            A wrapper around SessionService that only provides session functionality
+            when authentication is required in the configuration.
+            </summary>
+        </member>
+        <member name="F:Listenarr.Application.Security.Identity.SessionService.DefaultExpiration">
+            <summary>Default session duration (no "remember me").</summary>
+        </member>
+        <member name="F:Listenarr.Application.Security.Identity.SessionService.RememberMeExpiration">
+            <summary>Extended session duration when "remember me" is checked.</summary>
+        </member>
+        <member name="M:Listenarr.Application.Security.Redaction.ApiResponseRedactor.MergeAdditionalSettings(System.String,System.String)">
+            <summary>
+            Merge incoming AdditionalSettings JSON with existing DB values, preserving
+            real secrets when the incoming payload contains "REDACTED" placeholders.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.SystemDiagnostics.Contracts.IAppMetricsService">
+            <summary>
+            Minimal metrics API for Listenarr to allow unit-tests to assert telemetry points.
+            Implementations should be lightweight and thread-safe.
+            </summary>
+        </member>
+        <member name="T:Listenarr.Application.SystemDiagnostics.Contracts.IDiskSpaceProbe">
+            <summary>
+            Measures free and total bytes for a filesystem path, abstracting the
+            platform-specific mechanism (Windows native call vs. <c>DriveInfo</c>) so the
+            caller does not branch on operating system and the behavior is unit-testable.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.SystemDiagnostics.Contracts.IDiskSpaceProbe.TryGetDiskSpace(System.String,System.Int64@,System.Int64@)">
+            <summary>
+            Attempts to measure the filesystem that contains <paramref name="path"/>.
+            </summary>
+            <param name="path">An existing directory, drive path, or UNC/NAS share.</param>
+            <param name="totalBytes">The total size of the volume in bytes, or 0 when unmeasurable.</param>
+            <param name="freeBytes">The bytes available to the caller, or 0 when unmeasurable.</param>
+            <returns><see langword="true"/> when the path was measured; otherwise <see langword="false"/>.</returns>
+        </member>
+        <member name="M:Listenarr.Application.SystemDiagnostics.Contracts.IFfmpegService.GetFfprobePathAsync">
+            <summary>
+            Return the full path to ffprobe if present in the application's configured directory.
+            This method will NOT attempt to download or install ffprobe when called. It only
+            checks for an existing bundled binary and returns the path or null.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.SystemDiagnostics.Contracts.IFfmpegService.EnsureFfprobeInstalledAsync">
+            <summary>
+            Ensure that ffprobe is installed into the application's bundled directory. This
+            performs the download/extract/install flow when a binary is not already present.
+            Intended to be called once at program startup
+            Returns the installed path or null if not available.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.SystemDiagnostics.Contracts.IFfmpegService.RunFfprobeAsync(System.String)">
+            <summary>
+            Execute the utility ffprobe against the given file
+            </summary>
+            <param name="filePath">File to execute ffprobe on</param>
+            <returns>Parsed result of ffprobe execution</returns>
+            <exception cref="T:Listenarr.Domain.SystemDiagnostics.Exceptions.FfmpegException">Raised when we are unable to run ffprobe on the given file</exception>
+        </member>
+        <member name="M:Listenarr.Application.SystemDiagnostics.Contracts.IFfmpegService.RunFfprobeAsync(Listenarr.Application.Metadata.Contracts.MetadataFileSource)">
+            <summary>
+            Executes ffprobe through a stable read path while validating and
+            mapping the separate public media identity.
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.SystemDiagnostics.Contracts.IFfmpegService.GetLicenseAsync">
+            <summary>
+            Give license notice content from FFprobe
+            </summary>
+            <returns>Content of the license file if any or empty string</returns>
+        </member>
+        <member name="M:Listenarr.Application.SystemDiagnostics.Contracts.ISystemService.GetSystemInfo">
+            <summary>
+            Get current system information including OS, runtime, memory, CPU usage
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.SystemDiagnostics.Contracts.ISystemService.GetStorageInfoAsync">
+            <summary>
+            Get storage information for the application's data directory and all configured root folders
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.SystemDiagnostics.Contracts.ISystemService.GetServiceHealthAsync">
+            <summary>
+            Get health status of all services including download clients and external APIs
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.SystemDiagnostics.Contracts.ISystemService.GetRecentLogs(System.Int32)">
+            <summary>
+            Get recent log entries from the log file
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.SystemDiagnostics.Contracts.ISystemService.GetLogFilePath">
+            <summary>
+            Get the path to the current log file
+            </summary>
+        </member>
+        <member name="M:Listenarr.Application.SystemDiagnostics.Contracts.ISystemService.GetStartupConfig">
+            <summary>
+            Get the startup configuration (for dynamic auth checks)
+            </summary>
+        </member>
+    </members>
+</doc>

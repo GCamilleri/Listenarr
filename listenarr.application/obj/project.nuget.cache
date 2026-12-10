@@ -1,0 +1,24 @@
+{
+  "version": 2,
+  "dgSpecHash": "8HBtHf/U9qY=",
+  "success": true,
+  "projectFilePath": "/Users/gianni.camilleri/Solutions/personal/Listenarr/.claude/worktrees/plan-01/listenarr.application/Listenarr.Application.csproj",
+  "expectedPackageFiles": [
+    "/Users/gianni.camilleri/.nuget/packages/asynckeyedlock/8.0.2/asynckeyedlock.8.0.2.nupkg.sha512",
+    "/Users/gianni.camilleri/.nuget/packages/microsoft.extensions.caching.abstractions/10.0.8/microsoft.extensions.caching.abstractions.10.0.8.nupkg.sha512",
+    "/Users/gianni.camilleri/.nuget/packages/microsoft.extensions.configuration/10.0.8/microsoft.extensions.configuration.10.0.8.nupkg.sha512",
+    "/Users/gianni.camilleri/.nuget/packages/microsoft.extensions.configuration.abstractions/10.0.8/microsoft.extensions.configuration.abstractions.10.0.8.nupkg.sha512",
+    "/Users/gianni.camilleri/.nuget/packages/microsoft.extensions.configuration.binder/10.0.8/microsoft.extensions.configuration.binder.10.0.8.nupkg.sha512",
+    "/Users/gianni.camilleri/.nuget/packages/microsoft.extensions.dependencyinjection/10.0.8/microsoft.extensions.dependencyinjection.10.0.8.nupkg.sha512",
+    "/Users/gianni.camilleri/.nuget/packages/microsoft.extensions.dependencyinjection.abstractions/10.0.8/microsoft.extensions.dependencyinjection.abstractions.10.0.8.nupkg.sha512",
+    "/Users/gianni.camilleri/.nuget/packages/microsoft.extensions.diagnostics/10.0.8/microsoft.extensions.diagnostics.10.0.8.nupkg.sha512",
+    "/Users/gianni.camilleri/.nuget/packages/microsoft.extensions.diagnostics.abstractions/10.0.8/microsoft.extensions.diagnostics.abstractions.10.0.8.nupkg.sha512",
+    "/Users/gianni.camilleri/.nuget/packages/microsoft.extensions.http/10.0.8/microsoft.extensions.http.10.0.8.nupkg.sha512",
+    "/Users/gianni.camilleri/.nuget/packages/microsoft.extensions.logging/10.0.8/microsoft.extensions.logging.10.0.8.nupkg.sha512",
+    "/Users/gianni.camilleri/.nuget/packages/microsoft.extensions.logging.abstractions/10.0.8/microsoft.extensions.logging.abstractions.10.0.8.nupkg.sha512",
+    "/Users/gianni.camilleri/.nuget/packages/microsoft.extensions.options/10.0.8/microsoft.extensions.options.10.0.8.nupkg.sha512",
+    "/Users/gianni.camilleri/.nuget/packages/microsoft.extensions.options.configurationextensions/10.0.8/microsoft.extensions.options.configurationextensions.10.0.8.nupkg.sha512",
+    "/Users/gianni.camilleri/.nuget/packages/microsoft.extensions.primitives/10.0.8/microsoft.extensions.primitives.10.0.8.nupkg.sha512"
+  ],
+  "logs": []
+}

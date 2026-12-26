@@ -173,7 +173,8 @@ internal sealed partial class EfFileMutationJournalStore
         int? audiobookId,
         string? error)
     {
-        if (journal.ProtocolVersion != FileMutationProtocol.Current)
+        if (journal.ProtocolVersion is not (
+                FileMutationProtocol.Current or FileMutationProtocol.VerifiedCopy))
         {
             throw new InvalidOperationException(
                 "The durable file-mutation journal uses an unsupported protocol.");

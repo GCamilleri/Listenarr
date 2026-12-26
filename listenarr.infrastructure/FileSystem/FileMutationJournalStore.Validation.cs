@@ -60,7 +60,7 @@ internal sealed partial class EfFileMutationJournalStore
             journal.DestinationPath,
             canonicalDestination,
             cancellationToken);
-        if (journal.ProtocolVersion != FileMutationProtocol.Current
+        if (journal.ProtocolVersion != claim.ProtocolVersion
             || journal.Action != claim.Action
             || !sourcePathsMatch
             || !destinationPathsMatch

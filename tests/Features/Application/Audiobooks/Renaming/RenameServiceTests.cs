@@ -1060,6 +1060,111 @@ namespace Listenarr.Tests.Features.Application.Audiobooks.Renaming
             Assert.NotEqual(forwardOperationIds[0], forwardOperationIds[1]);
         }
 
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task ExecuteRename_StorageRequiringVerifiedCopy_MovesAndRollsBackThroughIt(
+            bool secondMoveSucceeds)
+        {
+            var libraryRoot = Path.Join(_tempRoot, $"verified-copy-{secondMoveSucceeds}");
+            var folder = Path.Join(libraryRoot, "Book");
+            Directory.CreateDirectory(folder);
+            var firstSource = Path.Join(folder, "a.m4b");
+            var secondSource = Path.Join(folder, "b.m4b");
+            var firstTarget = Path.Join(folder, "Part 1.m4b");
+            var secondTarget = Path.Join(folder, "Part 2.m4b");
+            await File.WriteAllTextAsync(firstSource, "first");
+            await File.WriteAllTextAsync(secondSource, "second");
+            var settings = new ApplicationSettings
+            {
+                OutputPath = libraryRoot,
+                FolderNamingPattern = "{Title}",
+                FileNamingPattern = "{Title}"
+            };
+            var moves = new List<(string Source, string Destination)>();
+            Mock<IFileMover>? mock = null;
+            var (service, db, _) = BuildService(settings, fileMover =>
+            {
+                mock = fileMover;
+                fileMover.Setup(mover => mover.RequiresVerifiedCopyMove(
+                        It.IsAny<string>(),
+                        It.IsAny<string>()))
+                    .Returns(true);
+                fileMover.Setup(mover => mover.MoveFileByVerifiedCopyAsync(
+                        It.IsAny<string>(),
+                        It.IsAny<string>(),
+                        It.IsAny<Guid>(),
+                        75,
+                        It.IsAny<int>()))
+                    .Returns<string, string, Guid, int, int>((source, destination, _, _, _) =>
+                    {
+                        if (!secondMoveSucceeds && PathsEqualForTest(source, secondSource))
+                        {
+                            return Task.FromResult(false);
+                        }
+
+                        moves.Add((Path.GetFileName(source), Path.GetFileName(destination)));
+                        File.Move(source, destination);
+                        return Task.FromResult(true);
+                    });
+            });
+            db.Audiobooks.Add(new Audiobook
+            {
+                Id = 75,
+                Title = "Book",
+                BasePath = folder,
+                Files =
+                [
+                    CreateTrackedFile(751, 75, firstSource),
+                    CreateTrackedFile(752, 75, secondSource)
+                ]
+            });
+            await db.SaveChangesAsync();
+
+            var result = Assert.Single(await service.ExecuteRenameAsync(
+            [
+                new RenameOperation
+                {
+                    AudiobookId = 75,
+                    CurrentFolderPath = folder,
+                    CurrentFolderSemantics = ExpectedSemantics(folder),
+                    FileRenames =
+                    [
+                        new FileRenameOperation
+                        {
+                            FileId = 751,
+                            CurrentPath = firstSource,
+                            NewPath = firstTarget
+                        },
+                        new FileRenameOperation
+                        {
+                            FileId = 752,
+                            CurrentPath = secondSource,
+                            NewPath = secondTarget
+                        }
+                    ]
+                }
+            ]));
+
+            Assert.Equal(secondMoveSucceeds, result.Success);
+            Assert.Equal(
+                secondMoveSucceeds
+                    ? [("a.m4b", "Part 1.m4b"), ("b.m4b", "Part 2.m4b")]
+                    : [("a.m4b", "Part 1.m4b"), ("Part 1.m4b", "a.m4b")],
+                moves);
+            Assert.Equal(!secondMoveSucceeds, File.Exists(firstSource));
+            Assert.Equal(!secondMoveSucceeds, File.Exists(secondSource));
+            mock!.Verify(
+                mover => mover.MoveFilePreservingPhysicalIdentityAsync(
+                    It.IsAny<string>(),
+                    It.IsAny<string>(),
+                    It.IsAny<string>(),
+                    It.IsAny<Guid>(),
+                    It.IsAny<int>(),
+                    It.IsAny<int>()),
+                Times.Never);
+        }
+
         [Fact]
         public async Task ExecuteRename_MoverException_DoesNotExposeInternalError()
         {

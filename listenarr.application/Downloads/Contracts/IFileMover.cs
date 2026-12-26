@@ -63,6 +63,24 @@ namespace Listenarr.Application.Downloads.Contracts
             int audiobookFileId);
 
         /// <summary>
+        /// Whether an owned move between these paths must use
+        /// <see cref="MoveFileByVerifiedCopyAsync"/>, because the storage (FUSE, such as an
+        /// unRAID user share) has neither a no-replace rename nor stable file identities.
+        /// </summary>
+        bool RequiresVerifiedCopyMove(string source, string destination);
+
+        /// <summary>
+        /// Moves a file by copying it to a destination that must not exist, verifying the copy
+        /// and then deleting the source. Returns false when the move was not attempted.
+        /// </summary>
+        Task<bool> MoveFileByVerifiedCopyAsync(
+            string source,
+            string destination,
+            Guid operationId,
+            int audiobookId,
+            int audiobookFileId);
+
+        /// <summary>
         /// Perform the given action on the given file
         /// </summary>
         /// <param name="action">What we want to do with the file</param>

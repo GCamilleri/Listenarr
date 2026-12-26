@@ -79,7 +79,8 @@ public partial class RenameService
                     var parent = Path.GetDirectoryName(rollbackDestination);
                     if (!string.IsNullOrWhiteSpace(parent))
                     {
-                        await EnsureOwnedRenameHierarchyAsync(
+                        await EnsureRenameHierarchyAsync(
+                            rollbackSource,
                             parent,
                             allowedRoots,
                             semantics,
@@ -93,7 +94,16 @@ public partial class RenameService
                     var rollbackOperationId = Guid.NewGuid();
                     item.RollbackOperationId = rollbackOperationId;
                     bool moved;
-                    if (item.FileId == 0)
+                    if (_fileMover.RequiresVerifiedCopyMove(rollbackSource, rollbackDestination))
+                    {
+                        moved = await _fileMover.MoveFileByVerifiedCopyAsync(
+                            rollbackSource,
+                            rollbackDestination,
+                            rollbackOperationId,
+                            audiobook.Id,
+                            item.FileId);
+                    }
+                    else if (item.FileId == 0)
                     {
                         moved = await _fileMover.PerformActionOn(
                             FileAction.Move,

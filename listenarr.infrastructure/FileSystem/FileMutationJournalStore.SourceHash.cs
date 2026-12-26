@@ -58,7 +58,11 @@ internal sealed partial class EfFileMutationJournalStore
 
                 return journal;
             }
-            if (journal.State != FileMutationJournalState.Planned)
+            // A verified copy hashes the source while copying it, after claiming the target.
+            var hashableState = journal.ProtocolVersion == FileMutationProtocol.VerifiedCopy
+                ? FileMutationJournalState.TargetIdentityPersisted
+                : FileMutationJournalState.Planned;
+            if (journal.State != hashableState)
             {
                 throw new InvalidOperationException(
                     "A source content hash can only be added before markerless publication.");
@@ -71,7 +75,7 @@ internal sealed partial class EfFileMutationJournalStore
                     candidate => candidate.OperationId == operationId,
                     cancellationToken);
                 if (tracked.SourceSha256 == null
-                    && tracked.State == FileMutationJournalState.Planned
+                    && tracked.State == hashableState
                     && string.Equals(
                         tracked.SourcePhysicalObjectIdentity,
                         expectedSourcePhysicalObjectIdentity,
@@ -89,7 +93,7 @@ internal sealed partial class EfFileMutationJournalStore
 
             var affected = await db.FileMutationJournals
                 .Where(candidate => candidate.OperationId == operationId
-                    && candidate.State == FileMutationJournalState.Planned
+                    && candidate.State == hashableState
                     && candidate.SourceSha256 == null
                     && candidate.SourcePhysicalObjectIdentity
                         == expectedSourcePhysicalObjectIdentity

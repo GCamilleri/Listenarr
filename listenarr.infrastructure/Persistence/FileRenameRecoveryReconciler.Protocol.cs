@@ -16,6 +16,7 @@ public sealed partial class FileRenameRecoveryReconciler
                 && journal.AudiobookId != null
                 && journal.AudiobookFileId != null
                 && journal.ProtocolVersion != FileMutationProtocol.Current
+                && journal.ProtocolVersion != FileMutationProtocol.VerifiedCopy
                 && journal.State != FileMutationJournalState.Completed
                 && journal.State != FileMutationJournalState.OwnerMetadataReconciled)
             .OrderBy(journal => journal.CreatedAt)
@@ -42,6 +43,7 @@ public sealed partial class FileRenameRecoveryReconciler
                     && journal.AudiobookId != null
                     && journal.AudiobookFileId != null
                     && journal.ProtocolVersion != FileMutationProtocol.Current
+                    && journal.ProtocolVersion != FileMutationProtocol.VerifiedCopy
                     && journal.State != FileMutationJournalState.Completed
                     && journal.State != FileMutationJournalState.OwnerMetadataReconciled
                     && journal.State != FileMutationJournalState.NeedsAttention)
@@ -62,6 +64,7 @@ public sealed partial class FileRenameRecoveryReconciler
                     && journal.AudiobookId != null
                     && journal.AudiobookFileId != null
                     && journal.ProtocolVersion != FileMutationProtocol.Current
+                    && journal.ProtocolVersion != FileMutationProtocol.VerifiedCopy
                     && journal.State != FileMutationJournalState.Completed
                     && journal.State != FileMutationJournalState.OwnerMetadataReconciled
                     && journal.State != FileMutationJournalState.NeedsAttention)

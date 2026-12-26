@@ -177,7 +177,7 @@ namespace Listenarr.Infrastructure.Library.Scanning
     {
         private static readonly string[] AudioExtensions = { ".m4b", ".mp3", ".flac", ".ogg", ".opus", ".m4a", ".aac", ".wav" };
         private sealed record StemGroup(string Stem, List<string> Files);
-        private sealed record GroupCandidate(string FilePath, string Stem, bool IsAncillary, string TitleKey, string AuthorKey);
+        private sealed record GroupCandidate(string FilePath, string Stem, bool IsAncillary, string TitleKey, string TitleKeyWithoutSuffix, string AuthorKey);
         private sealed record UnmatchedScanOutcome(
             List<UnmatchedFileResult> Results,
             List<string> Warnings);
@@ -332,15 +332,15 @@ namespace Listenarr.Infrastructure.Library.Scanning
                 .ToList();
 
             // Two-level grouping:
-            // 1. Group by parent directory (folder = one audiobook in the common case).
-            // 2. Within each directory that has multiple files, sub-group by a normalized
-            //    title stem extracted from the filename. Files that share the same stem
-            //    are parts of the same audiobook. Distinct stems remain separate entries,
-            //    except for ancillary tracks like "Foreword" or "Introduction", which stay
-            //    attached when there is only one primary book group in the folder.
+            // 1. Group by book folder: the file's parent directory, except that disc
+            //    subfolders (CD1, Disc 02, Part_3) collapse into the folder above them.
+            // 2. Within each folder that has multiple files, sub-group by embedded tags
+            //    where they are readable and by a normalized filename stem otherwise.
+            //    Ancillary tracks like "Foreword" or "Introduction" stay attached when
+            //    there is only one primary book group in the folder.
             var folderGroups = unmatched
                 .GroupBy(
-                    f => Path.GetFullPath(Path.GetDirectoryName(f) ?? canonicalRootFolderPath),
+                    f => ResolveBookFolder(f, canonicalRootFolderPath, semantics),
                     semantics.Comparer)
                 .ToList();
 
@@ -372,7 +372,10 @@ namespace Listenarr.Infrastructure.Library.Scanning
                             semantics,
                             enumeration.FileObjectIdentities,
                             token);
-                        if (groupedFiles.Count > 1)
+                        // A folder that only reads as one book because its files are numbered
+                        // still gets the tag pass: "01 - Elantris" and "02 - Warbreaker" look
+                        // the same as two chapters until their tags are read.
+                        if (HasDistinctTitleStems(folderFiles, bookFolder))
                         {
                             groupedFiles = BuildGroupedFilesForFolder(
                                 folderFiles,
@@ -388,7 +391,14 @@ namespace Listenarr.Infrastructure.Library.Scanning
                             files.Select(f => (FullPath: f, RelativePath: (string?)Path.GetRelativePath(bookFolder, f))),
                             semantics.Comparer);
                         var orderedFiles = plans.Select(p => p.FullPath).ToList();
-                        var representative = orderedFiles.First();
+
+                        // The representative supplies the row's path metadata, tags and id.
+                        // The sort-first file can be a "(Foreword by ...)" track, so take
+                        // the largest one, which is also stable across rescans.
+                        var representative = SelectRepresentative(
+                            orderedFiles,
+                            enumeration.FileLengths,
+                            embeddedTagsByFile);
                         var parsed = PathMetadataParser.ParsePathOnly(
                             representative,
                             rootFolderPath,
@@ -469,7 +479,7 @@ namespace Listenarr.Infrastructure.Library.Scanning
                             Description = parsed.Description,
                             CoverPath = parsed.CoverPath,
                             Asin = parsed.Asin,
-                            Format = Path.GetExtension(representative).TrimStart('.').ToUpperInvariant()
+                            Format = ResolveFormat(orderedFiles)
                         });
                     }
                 });

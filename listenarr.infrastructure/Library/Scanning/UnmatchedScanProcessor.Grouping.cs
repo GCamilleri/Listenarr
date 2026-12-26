@@ -25,13 +25,16 @@ namespace Listenarr.Infrastructure.Library.Scanning
                 return new List<List<string>> { allFiles };
             }
 
+            var directoryIsSingleRun = IsSinglePartedBookDirectory(allFiles);
+
             if (embeddedTagsByFile != null)
             {
                 var metadataAwareGroups = BuildMetadataAwareGroups(
                     allFiles,
                     folderPath,
                     semantics,
-                    embeddedTagsByFile);
+                    embeddedTagsByFile,
+                    directoryIsSingleRun);
                 if (metadataAwareGroups.Count > 0)
                 {
                     return metadataAwareGroups;
@@ -45,7 +48,8 @@ namespace Listenarr.Infrastructure.Library.Scanning
             IReadOnlyCollection<string> files,
             string folderPath,
             FileSystemPathSemantics semantics,
-            IReadOnlyDictionary<string, PathParsedMetadata> embeddedTagsByFile)
+            IReadOnlyDictionary<string, PathParsedMetadata> embeddedTagsByFile,
+            bool directoryIsSingleRun)
         {
             var folderKey = NormalizeGroupKey(Path.GetFileName(folderPath));
             var candidates = files
@@ -82,14 +86,26 @@ namespace Listenarr.Infrastructure.Library.Scanning
 
             foreach (var candidate in candidates.Where(candidate => !attachedFiles.Contains(candidate.FilePath)))
             {
+                // Every candidate reaching this loop is untagged: the loop above attached
+                // all candidates that carried a title. A blank author used to make such a
+                // file "compatible" with every group, which silently glued an unrelated
+                // file onto whichever book happened to be the only one in the folder.
+                // Require a positive signal that the file belongs to that book.
+                var hasPositiveSignal = candidate.IsAncillary
+                    || directoryIsSingleRun
+                    || string.IsNullOrWhiteSpace(candidate.Stem)
+                    || string.Equals(candidate.Stem, folderKey, StringComparison.OrdinalIgnoreCase);
+                if (!hasPositiveSignal)
+                {
+                    continue;
+                }
+
                 var compatibleGroups = metadataGroups
-                    .Where(group => group.Any(existing => AuthorsCompatible(existing.AuthorKey, candidate.AuthorKey)))
+                    .Where(group => group.All(existing =>
+                        CompareAuthors(existing.AuthorKey, candidate.AuthorKey) != AuthorCompatibility.Conflict))
                     .ToList();
 
-                if (compatibleGroups.Count == 1
-                    && (candidate.IsAncillary
-                        || string.IsNullOrWhiteSpace(candidate.Stem)
-                        || string.Equals(candidate.Stem, folderKey, StringComparison.OrdinalIgnoreCase)))
+                if (compatibleGroups.Count == 1)
                 {
                     compatibleGroups[0].Add(candidate);
                     attachedFiles.Add(candidate.FilePath);
@@ -115,6 +131,14 @@ namespace Listenarr.Infrastructure.Library.Scanning
 
         private static List<List<string>> BuildStemGroups(IReadOnlyCollection<string> allFiles, string folderPath)
         {
+            // A directory whose filenames read as one ordered run of parts is one book,
+            // however many files it holds. Without this, "The Hobbit - 01.mp3" through
+            // "- 30.mp3" produced thirty stems and therefore thirty separate books.
+            if (IsSinglePartedBookDirectory(allFiles))
+            {
+                return new List<List<string>> { allFiles.ToList() };
+            }
+
             var byTitle = allFiles
                 .GroupBy(f => ExtractTitleStem(f, folderPath), StringComparer.OrdinalIgnoreCase)
                 .Select(g => new StemGroup(g.Key, g.ToList()))
@@ -152,27 +176,8 @@ namespace Listenarr.Infrastructure.Library.Scanning
                 stem,
                 IsAncillaryStem(stem),
                 FileUtils.NormalizeComparisonValue(tags?.Title),
+                StripParentheticalSuffix(tags?.Title),
                 FileUtils.NormalizeComparisonValue(tags?.Author));
-        }
-
-        private static bool TitlesAndAuthorsMatch(GroupCandidate left, GroupCandidate right)
-        {
-            if (!FileUtils.ValuesOverlap(left.TitleKey, right.TitleKey))
-            {
-                return false;
-            }
-
-            return AuthorsCompatible(left.AuthorKey, right.AuthorKey);
-        }
-
-        private static bool AuthorsCompatible(string? leftAuthor, string? rightAuthor)
-        {
-            if (string.IsNullOrWhiteSpace(leftAuthor) || string.IsNullOrWhiteSpace(rightAuthor))
-            {
-                return true;
-            }
-
-            return FileUtils.ValuesOverlap(leftAuthor, rightAuthor);
         }
 
         private static async Task<IReadOnlyDictionary<string, PathParsedMetadata>> ReadEmbeddedTagsForFilesAsync(
@@ -428,9 +433,9 @@ namespace Listenarr.Infrastructure.Library.Scanning
             // series word, so every "Book 1x of 20" would strip to the same "Book 1".
             name = Regex.Replace(name, @"[\s\-_]*(?<!\d)(?<!\b(?:book|bk|vol|volume)[^\p{L}\d]*)\d+\s*of\s*\d+$", "", RegexOptions.IgnoreCase);
             // Strip leading track/disc number prefix: "01 - ", "Track 01 - ", "1. "
-            name = Regex.Replace(name, @"^(track\s*)?\d+[\s\-_\.]+", "", RegexOptions.IgnoreCase);
+            name = LeadingTrackNumberPattern.Replace(name, "");
             // Strip trailing Part/CD/Disc/Chapter number: "- Part 1", "CD2", "Disc 2", "pt00"
-            name = Regex.Replace(name, @"[\s\-_]*(part|cd|disc|chapter|pt)\s*\d+$", "", RegexOptions.IgnoreCase);
+            name = TrailingPartKeywordPattern.Replace(name, "");
             // Strip 4-digit years in parens: (2020), (2021)
             name = Regex.Replace(name, @"\s*\(\d{4}\)", "");
             // Strip square bracket content: [Series 3], [Chaos Seeds 1]

@@ -91,7 +91,7 @@ public sealed class RootFoldersUnmatchedScanGroupingTests : BaseTests
         await processor.ProcessJobAsync(job, CancellationToken.None);
 
         var results = Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(
-            controller.GetUnmatchedResults(jobId));
+            await controller.GetUnmatchedResults(jobId));
         var payload = JsonSerializer.SerializeToElement(results.Value);
         Assert.Equal("Completed", payload.GetProperty("status").GetString());
         return payload.GetProperty("items").EnumerateArray().ToList();

@@ -16,7 +16,6 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Listenarr.Api.Features.Search
@@ -77,19 +76,6 @@ namespace Listenarr.Api.Features.Search
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<SearchByTitleWorkflow>.Instance,
                 configurationService);
             _downloadReferenceService = downloadReferenceService;
-        }
-
-        /// <summary>
-        /// Perform a combined metadata and indexer search using a structured request body.
-        /// Supports simple (metadata-only) and advanced (indexer) search modes.
-        /// </summary>
-        /// <param name="reqJson">Search request JSON with query, mode, region, and optional filters.</param>
-        /// <param name="simplified">When true (default), return simplified metadata for the "Add New" workflow.</param>
-        [HttpPost]
-        public async Task<ActionResult<object>> Search([FromBody] JsonElement reqJson, [FromQuery] bool? simplified = null)
-        {
-            var result = await _structuredSearchWorkflow.ExecuteAsync(reqJson, simplified, HttpContext);
-            return result.Succeeded ? Ok(result.Payload) : BadRequest(result.Payload);
         }
 
         /// <summary>

@@ -59,10 +59,44 @@ namespace Listenarr.Tests.Features.Api.Features.Search
             Assert.IsType<OkObjectResult>(result.Result);
         }
 
-        private static SearchController BuildController(AudibleSearchResponse response)
+        [Theory]
+        [InlineData(true, false, 503)]
+        [InlineData(false, false, 200)]
+        [InlineData(true, true, 200)]
+        public async Task Search_KeepsAnOutageApartFromAnEmptyCatalogue(
+            bool providerFails,
+            bool hasResults,
+            int expectedStatus)
+        {
+            var search = new Mock<ISearchService>();
+            search.Setup(service => service.IntelligentSearchAsync(
+                    It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<string>(),
+                    It.IsAny<bool>(), It.IsAny<double>(), It.IsAny<string>(), It.IsAny<string?>(),
+                    It.IsAny<CancellationToken>()))
+                .Returns(async () =>
+                {
+                    await Task.Yield();
+                    if (providerFails) MetadataLookupFailureScope.ReportFailure();
+                    return hasResults
+                        ? [new MetadataSearchResult { Asin = "B000000001", Title = "The Gods of Mars" }]
+                        : new List<MetadataSearchResult>();
+                });
+            var controller = BuildController(new AudibleSearchResponse(), search.Object);
+            using var request = System.Text.Json.JsonDocument.Parse(
+                """{"mode":"Simple","query":"The Gods of Mars"}""");
+
+            var result = await controller.Search(request.RootElement);
+
+            var status = Assert.IsAssignableFrom<ObjectResult>(result.Result);
+            Assert.Equal(expectedStatus, status.StatusCode);
+        }
+
+        private static SearchController BuildController(
+            AudibleSearchResponse response,
+            ISearchService? searchService = null)
         {
             var controller = new SearchController(
-                Mock.Of<ISearchService>(),
+                searchService ?? Mock.Of<ISearchService>(),
                 Mock.Of<ILogger<SearchController>>(),
                 new StubAudibleService(response),
                 Mock.Of<IAudiobookMetadataService>());

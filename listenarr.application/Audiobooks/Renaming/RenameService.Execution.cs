@@ -100,7 +100,8 @@ public partial class RenameService
             var targetDirectory = Path.GetDirectoryName(destination);
             if (!string.IsNullOrWhiteSpace(targetDirectory))
             {
-                await EnsureOwnedRenameHierarchyAsync(
+                await EnsureRenameHierarchyAsync(
+                    source,
                     targetDirectory,
                     allowedRoots,
                     semantics,
@@ -118,7 +119,16 @@ public partial class RenameService
                 var operationId = Guid.NewGuid();
                 item.OperationId = operationId;
                 bool moved;
-                if (databaseFile != null)
+                if (_fileMover.RequiresVerifiedCopyMove(source, destination))
+                {
+                    moved = await _fileMover.MoveFileByVerifiedCopyAsync(
+                        source,
+                        destination,
+                        operationId,
+                        audiobook.Id,
+                        databaseFile?.Id ?? 0);
+                }
+                else if (databaseFile != null)
                 {
                     if (string.IsNullOrWhiteSpace(
                             databaseFile.PhysicalObjectIdentity))

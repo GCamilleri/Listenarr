@@ -8,6 +8,13 @@ public static class FileMutationProtocol
     public const int ParentGenerationMarkerlessDatabaseState = 2;
     public const int Current = ParentGenerationMarkerlessDatabaseState;
 
+    /// <summary>
+    /// An owned move on storage whose physical identities are not stable. Recovery is decided
+    /// by path, length and content hash; the identity columns hold <see cref="ContentProofIdentity"/>.
+    /// </summary>
+    public const int VerifiedCopy = 3;
+    public const string ContentProofIdentity = "content-proof";
+
     public static bool IsCurrent(int version) => version == Current;
 }
 

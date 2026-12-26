@@ -39,9 +39,7 @@ internal sealed partial class PinnedDirectoryCreation
     /// The fast path is renameat2 with RENAME_NOREPLACE, which is atomic. That flag needs support
     /// from the underlying filesystem: rename(2) lists ext2/ext4, btrfs, tmpfs, cifs, xfs, minix,
     /// reiserfs, jfs, vfat and bpf, and a filesystem outside that set answers EINVAL. FUSE mounts
-    /// in particular (mergerfs, rclone, unRAID's user shares, older fuse-overlayfs) and other
-    /// unsupported backings therefore failed every organize with errno 22, so libraries on that
-    /// storage could never move a single file.
+    /// and NFS are the common cases.
     /// </para>
     /// <para>
     /// The fallback is linkat plus unlinkat, chosen because it keeps both properties the
@@ -50,6 +48,11 @@ internal sealed partial class PinnedDirectoryCreation
     /// link is the same inode, so the physical object identity this type exists to preserve is
     /// preserved. It is only attempted when renameat2 reports the flag itself is unsupported;
     /// every other errno is returned untouched.
+    /// </para>
+    /// <para>
+    /// FUSE is excluded. There a hard link reports a different identity from the file it links
+    /// to, so callers would reject the result after the old name was already gone. They get the
+    /// original errno instead, with nothing moved.
     /// </para>
     /// </remarks>
     private static int RenameRelativeEntryNoReplaceLinuxCore(
@@ -69,7 +72,8 @@ internal sealed partial class PinnedDirectoryCreation
         }
 
         var renameError = Marshal.GetLastWin32Error();
-        if (!IsRenameFlagUnsupported(renameError))
+        if (!IsRenameFlagUnsupported(renameError)
+            || LinuxFuseFileSystem.Contains(sourceDirectoryFileDescriptor))
         {
             return renameError;
         }

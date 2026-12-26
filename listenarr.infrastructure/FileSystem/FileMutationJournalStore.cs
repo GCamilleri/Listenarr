@@ -15,7 +15,8 @@ internal sealed record FileMutationJournalClaim(
     long SourceLength,
     string? SourceSha256,
     int? AudiobookId = null,
-    int? AudiobookFileId = null);
+    int? AudiobookFileId = null,
+    int ProtocolVersion = FileMutationProtocol.Current);
 
 internal interface IFileMutationJournalStore
 {
@@ -32,6 +33,15 @@ internal interface IFileMutationJournalStore
         string expectedSourcePhysicalObjectIdentity,
         long expectedSourceLength,
         string sourceSha256,
+        CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Ends a verified copy move whose source is still in place, so the owner metadata that
+    /// was never changed is already correct.
+    /// </summary>
+    Task CloseUnmovedAsync(
+        Guid operationId,
+        string reason,
         CancellationToken cancellationToken);
 
     FileMutationJournal? Get(Guid operationId);
@@ -107,7 +117,7 @@ internal sealed partial class EfFileMutationJournalStore(
         var journal = new FileMutationJournal
         {
             OperationId = claim.OperationId,
-            ProtocolVersion = FileMutationProtocol.Current,
+            ProtocolVersion = claim.ProtocolVersion,
             Action = claim.Action,
             SourcePath = canonicalSource,
             DestinationPath = canonicalDestination,
@@ -165,6 +175,29 @@ internal sealed partial class EfFileMutationJournalStore(
             .SingleOrDefaultAsync(
                 journal => journal.OperationId == operationId,
                 cancellationToken);
+    }
+
+    public async Task CloseUnmovedAsync(
+        Guid operationId,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        await using var db =
+            await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var journal = await db.FileMutationJournals.SingleAsync(
+            candidate => candidate.OperationId == operationId,
+            cancellationToken);
+        if (journal.ProtocolVersion != FileMutationProtocol.VerifiedCopy
+            || journal.State >= FileMutationJournalState.SourceDeleted)
+        {
+            throw new InvalidOperationException(
+                "Only a verified copy move whose source is in place can be closed as unmoved.");
+        }
+
+        journal.State = FileMutationJournalState.OwnerMetadataReconciled;
+        journal.Error = reason.Length > 2048 ? reason[..2048] : reason;
+        journal.UpdatedAt = timeProvider.GetUtcNow().UtcDateTime;
+        await db.SaveChangesAsync(cancellationToken);
     }
 
     public FileMutationJournal? Get(Guid operationId)

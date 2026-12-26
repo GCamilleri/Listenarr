@@ -23,12 +23,14 @@ public sealed partial class FileRenameRecoveryReconciler(
 
     public async Task ReconcileAsync(CancellationToken cancellationToken = default)
     {
+        await ReconcileByContentAsync(cancellationToken);
         await EnsureCurrentOwnerRecoveryProtocolAsync(cancellationToken);
         await using var readContext = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var attentionOperationId = await readContext.FileMutationJournals
             .AsNoTracking()
             .Where(journal =>
                 journal.Action == FileAction.Move
+                && journal.ProtocolVersion != FileMutationProtocol.VerifiedCopy
                 && journal.AudiobookId != null
                 && journal.AudiobookFileId != null
                 && journal.State == FileMutationJournalState.NeedsAttention)
@@ -46,6 +48,7 @@ public sealed partial class FileRenameRecoveryReconciler(
             .AsNoTracking()
             .Where(journal =>
                 journal.Action == FileAction.Move
+                && journal.ProtocolVersion != FileMutationProtocol.VerifiedCopy
                 && journal.AudiobookId != null
                 && journal.AudiobookFileId != null
                 && (journal.AudiobookFileId == FileMutationOwner.CompanionFile

@@ -85,6 +85,12 @@ public sealed class FileRenameCommitStore(
 
                     originalJournalState[journal.OperationId] =
                         (journal.State, journal.Error, journal.UpdatedAt);
+                    if (journal.ProtocolVersion == FileMutationProtocol.VerifiedCopy)
+                    {
+                        await AcceptVerifiedCopyAsync(journal, journals, cancellationToken);
+                        continue;
+                    }
+
                     var targetLease = PinnedAudiobookFileRegistrationLease.Open(
                         journal.DestinationPath,
                         journal.TargetPhysicalObjectIdentity);
@@ -141,6 +147,59 @@ public sealed class FileRenameCommitStore(
                 targetLease.Dispose();
             }
         }
+    }
+
+    /// <summary>
+    /// The mover hashed this target moments ago in this process. Its identity cannot be
+    /// persisted as proof, so check that it is still there and refresh the tracked identity.
+    /// </summary>
+    private async Task AcceptVerifiedCopyAsync(
+        FileMutationJournal journal,
+        IReadOnlyCollection<FileMutationJournal> journals,
+        CancellationToken cancellationToken)
+    {
+        var movedBack = journals.Any(candidate =>
+            candidate.OperationId != journal.OperationId
+            && string.Equals(candidate.SourcePath, journal.DestinationPath, StringComparison.Ordinal)
+            && string.Equals(candidate.DestinationPath, journal.SourcePath, StringComparison.Ordinal)
+            && candidate.CreatedAt >= journal.CreatedAt);
+        if (!movedBack)
+        {
+            using var parent = PinnedDirectoryCreation.OpenPinnedHierarchyNoFollow(
+                Path.GetDirectoryName(journal.DestinationPath)!,
+                createMissing: false);
+            using var target = parent.OpenExistingFile(
+                Path.GetFileName(journal.DestinationPath),
+                requireDeleteAccess: false);
+            if (!target.IsRegularFile() || target.GetLength() != journal.SourceLength)
+            {
+                throw new InvalidOperationException(
+                    "A completed rename target changed before owner metadata could be committed.");
+            }
+
+            var file = journal.AudiobookFileId > 0
+                ? await dbContext.AudiobookFiles.SingleOrDefaultAsync(
+                    candidate => candidate.Id == journal.AudiobookFileId,
+                    cancellationToken)
+                : null;
+            if (file != null)
+            {
+                try
+                {
+                    file.ApplyPhysicalObjectIdentity(
+                        target.GetObjectIdentity(),
+                        timeProvider.GetUtcNow().UtcDateTime);
+                }
+                catch (PlatformNotSupportedException)
+                {
+                    file.ClearPhysicalObjectIdentity();
+                }
+            }
+        }
+
+        journal.State = FileMutationJournalState.OwnerMetadataReconciled;
+        journal.Error = null;
+        journal.UpdatedAt = timeProvider.GetUtcNow().UtcDateTime;
     }
 
     private static void EnsureTargetsStillMatch(

@@ -51,6 +51,7 @@ export type ListenarrApplicationAudiobooksCatalogLibraryAudiobookListItem = {
     imageUrl?: string | null;
     monitored?: boolean;
     basePath?: string | null;
+    basePathIsUserPinned?: boolean;
     filePath?: string | null;
     fileSize?: number | null;
     fileCount?: number;
@@ -102,6 +103,7 @@ export type ListenarrDomainAudiobooksAudiobook = {
     filePath?: string | null;
     fileSize?: number | null;
     basePath?: string | null;
+    basePathIsUserPinned?: boolean;
     files?: Array<ListenarrDomainAudiobooksAudiobookFile> | null;
     quality?: string | null;
     qualityProfileId?: number | null;
@@ -449,6 +451,7 @@ export type ListenarrDomainAudiobooksAudiobookWritable = {
     filePath?: string | null;
     fileSize?: number | null;
     basePath?: string | null;
+    basePathIsUserPinned?: boolean;
     files?: Array<ListenarrDomainAudiobooksAudiobookFileWritable> | null;
     quality?: string | null;
     qualityProfileId?: number | null;

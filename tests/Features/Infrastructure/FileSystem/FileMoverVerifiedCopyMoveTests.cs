@@ -70,13 +70,15 @@ public sealed class FileMoverVerifiedCopyMoveTests : BaseTests
     public async Task Move_SourceChangedDuringCopy_KeepsSourceAndRemovesCopy()
     {
         var scenario = await CreateScenarioAsync();
+        const string edited = "edited while copying, and longer";
         var mover = CreateMover(afterPublished: () =>
-            File.WriteAllTextAsync(scenario.Source, "edited while copying, and longer"));
+            File.WriteAllTextAsync(scenario.Source, edited));
 
         await Assert.ThrowsAsync<IOException>(() => MoveAsync(mover, scenario));
 
+        // Windows refuses the edit while the source is held open, which also aborts the move.
         Assert.Equal(
-            "edited while copying, and longer",
+            OperatingSystem.IsWindows() ? Content : edited,
             await File.ReadAllTextAsync(scenario.Source));
         Assert.False(File.Exists(scenario.Destination));
         Assert.Equal(

@@ -79,14 +79,14 @@ public sealed class LibraryUpdateWorkflowTests : BaseTests
                     PathIdentityState.Valid, path)));
         var rewrite = new Mock<IAudiobookDestinationRewriteService>(MockBehavior.Strict);
         if (shouldRewrite)
-            rewrite.Setup(r => r.RewriteDestinationAsync(id, target, source, It.IsAny<CancellationToken>()))
+            rewrite.Setup(r => r.RewriteDestinationAsync(id, target, source, It.IsAny<CancellationToken>(), true))
                 .ReturnsAsync(new AudiobookDestinationRewriteResult(id, target, source));
         using var services = new ServiceCollection().AddSingleton(repository.Object).AddSingleton(roots.Object).BuildServiceProvider();
         using var coordinator = new AudiobookOperationCoordinator();
         var workflow = new LibraryUpdateWorkflow(services.GetRequiredService<IServiceScopeFactory>(),
             rewrite.Object, coordinator, resolver.Object, NullLogger<LibraryUpdateWorkflow>.Instance);
         Assert.IsType<OkObjectResult>(await workflow.UpdateAsync(id, new AudiobookUpdateRequest { BasePath = target }));
-        rewrite.Verify(r => r.RewriteDestinationAsync(id, target, source, It.IsAny<CancellationToken>()),
+        rewrite.Verify(r => r.RewriteDestinationAsync(id, target, source, It.IsAny<CancellationToken>(), true),
             shouldRewrite ? Times.Once() : Times.Never());
     }
 
@@ -126,7 +126,8 @@ public sealed class LibraryUpdateWorkflowTests : BaseTests
                 id,
                 nativeTarget,
                 foreignSource,
-                It.IsAny<CancellationToken>()))
+                It.IsAny<CancellationToken>(),
+                true))
             .ReturnsAsync(new AudiobookDestinationRewriteResult(
                 id,
                 nativeTarget,
@@ -152,7 +153,8 @@ public sealed class LibraryUpdateWorkflowTests : BaseTests
             id,
             nativeTarget,
             foreignSource,
-            It.IsAny<CancellationToken>()), Times.Once);
+            It.IsAny<CancellationToken>(),
+                true), Times.Once);
     }
 
     [Fact]
@@ -193,7 +195,8 @@ public sealed class LibraryUpdateWorkflowTests : BaseTests
                 id,
                 target,
                 source,
-                It.IsAny<CancellationToken>()))
+                It.IsAny<CancellationToken>(),
+                true))
             .ReturnsAsync(new AudiobookDestinationRewriteResult(id, target, source));
 
         var services = new ServiceCollection();
@@ -249,7 +252,8 @@ public sealed class LibraryUpdateWorkflowTests : BaseTests
                 id,
                 target,
                 source,
-                It.IsAny<CancellationToken>()))
+                It.IsAny<CancellationToken>(),
+                true))
             .Returns(() =>
             {
                 cancellation.Cancel();
@@ -321,7 +325,8 @@ public sealed class LibraryUpdateWorkflowTests : BaseTests
                 id,
                 target,
                 source,
-                It.IsAny<CancellationToken>()))
+                It.IsAny<CancellationToken>(),
+                true))
             .ReturnsAsync(new AudiobookDestinationRewriteResult(id, target, source));
 
         var services = new ServiceCollection();

@@ -178,6 +178,7 @@ namespace Listenarr.Api.Features.Library
                 if (plan.ErrorCode != null)
                     return DestinationValidationResult(plan.ErrorCode, plan.ErrorMessage!, plan.RejectedPath);
                 audiobook.BasePath = plan.BasePath;
+                audiobook.BasePathIsUserPinned = plan.IsUserChosen;
             }
 
             if (!string.IsNullOrWhiteSpace(audiobook.BasePath))

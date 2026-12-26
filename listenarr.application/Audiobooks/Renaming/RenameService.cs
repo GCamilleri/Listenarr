@@ -86,7 +86,10 @@ namespace Listenarr.Application.Audiobooks.Renaming
             _verifiedFileRenameTransactionCoordinator = verifiedFileRenameTransactionCoordinator ?? throw new ArgumentNullException(nameof(verifiedFileRenameTransactionCoordinator));
         }
 
-        public async Task<List<RenamePreview>> PreviewRenameAsync(int[] audiobookIds, CancellationToken ct = default)
+        public async Task<List<RenamePreview>> PreviewRenameAsync(
+            int[] audiobookIds,
+            bool includePinned = false,
+            CancellationToken ct = default)
         {
             if (audiobookIds == null || audiobookIds.Length == 0) return new();
             if (audiobookIds.Length > MaxAudiobookIds) throw new ArgumentException($"Cannot preview more than {MaxAudiobookIds} audiobooks at once.");
@@ -99,7 +102,7 @@ namespace Listenarr.Application.Audiobooks.Renaming
             var previews = new List<RenamePreview>();
             foreach (var audiobook in audiobooks)
             {
-                previews.Add(await BuildPreviewAsync(audiobook, settings, rootFolders, ct));
+                previews.Add(await BuildPreviewAsync(audiobook, settings, rootFolders, includePinned, ct));
             }
 
             return previews;
@@ -143,7 +146,7 @@ namespace Listenarr.Application.Audiobooks.Renaming
                 ct);
         }
 
-        private async Task<RenamePreview> BuildPreviewAsync(Audiobook audiobook, ApplicationSettings settings, List<RootFolder> rootFolders, CancellationToken ct)
+        private async Task<RenamePreview> BuildPreviewAsync(Audiobook audiobook, ApplicationSettings settings, List<RootFolder> rootFolders, bool includePinned, CancellationToken ct)
         {
             var currentPathSeed = ComputeCurrentBasePathSeed(audiobook);
             var pathResolution = await ResolveRenamePathResolutionAsync(
@@ -166,7 +169,9 @@ namespace Listenarr.Application.Audiobooks.Renaming
                 return preview;
             }
 
-            var namingBase = ResolveNamingBasePath(preview.CurrentFolderPath, settings, rootFolders, semantics);
+            var namingBase = ResolveNamingBasePath(
+                preview.CurrentFolderPath, settings, rootFolders, semantics,
+                keepCurrent: audiobook.BasePathIsUserPinned && !includePinned);
             var isMultiFile = files.Count > 1;
             var destinationBasePath = NormalizePath(CombineWithOptionalBase(
                 namingBase.BasePath, namingBase.IsCustomBasePath ? string.Empty
@@ -343,6 +348,12 @@ namespace Listenarr.Application.Audiobooks.Renaming
 
                 if (hasFileOperations || folderRequested)
                 {
+                    if (folderRequested && !PathsEqual(currentBasePath, operation.NewFolderPath, semantics))
+                    {
+                        // Organize placed the book by pattern, so an earlier pin no longer applies.
+                        audiobook.BasePathIsUserPinned = false;
+                    }
+
                     UpdateAudiobookPathSummary(
                         audiobook,
                         folderRequested ? operation.NewFolderPath : null,

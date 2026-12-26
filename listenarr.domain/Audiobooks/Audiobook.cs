@@ -65,6 +65,11 @@ namespace Listenarr.Domain.Audiobooks
         // using the authoritative path semantics for that root.
         public string? BasePath { get; set; }
 
+        // True when the user chose this folder, false when the naming pattern produced it.
+        // Nothing else can tell the two apart, and without the distinction organize keeps
+        // relocating folders the user deliberately picked. Existing rows default to false.
+        public bool BasePathIsUserPinned { get; set; }
+
         // Multi-file support: store zero or more file records for this audiobook
         public List<AudiobookFile>? Files { get; set; }
         public string? Quality { get; set; }

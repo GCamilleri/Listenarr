@@ -169,11 +169,15 @@
           <div v-if="activePatternType === 'folder'" class="pattern-help">
             <p><strong>Available Variables:</strong></p>
             <ul>
-              <li><code>{Author}</code> - Author name</li>
+              <li><code>{Author}</code> - First author name</li>
+              <li><code>{Authors}</code> - All author names, comma separated</li>
               <li><code>{Narrator}</code> - Narrator name(s)</li>
               <li><code>{Series}</code> - Series name</li>
               <li><code>{Title}</code> - Book title</li>
               <li><code>{Subtitle}</code> - Book subtitle</li>
+              <li>
+                <code>{TitleWithSubtitle}</code> - Title and subtitle, saved as "Title - Subtitle"
+              </li>
               <li><code>{Edition}</code> - User-defined edition label</li>
               <li><code>{Publisher}</code> - Publisher name</li>
               <li><code>{Language}</code> - Metadata language</li>
@@ -192,11 +196,15 @@
           <div v-else-if="activePatternType === 'file'" class="pattern-help">
             <p><strong>Available Variables:</strong></p>
             <ul>
-              <li><code>{Author}</code> - Author name</li>
+              <li><code>{Author}</code> - First author name</li>
+              <li><code>{Authors}</code> - All author names, comma separated</li>
               <li><code>{Narrator}</code> - Narrator name(s)</li>
               <li><code>{Series}</code> - Series name</li>
               <li><code>{Title}</code> - Book title</li>
               <li><code>{Subtitle}</code> - Book subtitle</li>
+              <li>
+                <code>{TitleWithSubtitle}</code> - Title and subtitle, saved as "Title - Subtitle"
+              </li>
               <li><code>{Edition}</code> - User-defined edition label</li>
               <li><code>{Publisher}</code> - Publisher name</li>
               <li><code>{Language}</code> - Metadata language</li>
@@ -251,9 +259,11 @@ const filePatternMultiFile = ref(props.settings.multiFileNamingPattern || '{Titl
 // Sample values for testing patterns
 const sampleVariables = {
   Author: 'Stephen King',
+  Authors: 'Stephen King, Peter Straub',
   Narrator: 'George Guidall',
   Series: 'The Dark Tower',
   Title: 'The Gunslinger',
+  TitleWithSubtitle: 'The Gunslinger: The Dark Tower Begins',
   Subtitle: 'The Dark Tower Begins',
   Edition: 'Revised Edition',
   Publisher: 'Penguin Audio',

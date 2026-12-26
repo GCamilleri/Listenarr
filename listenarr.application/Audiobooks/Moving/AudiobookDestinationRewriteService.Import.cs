@@ -51,7 +51,9 @@ public sealed partial class AudiobookDestinationRewriteService
             && FileSystemPathIdentity.StoredPathMayIdentifySamePath(other.BasePath, target.Path, target.TargetBoundary.Semantics)))
             throw new ApplicationConflictException("destination_path_blocked", "Destination is already assigned to another audiobook in the library.");
 
-        return await RewriteDestinationCoreAsync(audiobookId, target.Path, book.BasePath, ct);
+        // The folder pattern produced this placement, so any earlier pin no longer applies.
+        return await RewriteDestinationCoreAsync(
+            audiobookId, target.Path, book.BasePath, basePathIsUserPinned: false, ct);
     }
 
     private static bool HasLocalCoverWithinPlacement(Audiobook book) =>

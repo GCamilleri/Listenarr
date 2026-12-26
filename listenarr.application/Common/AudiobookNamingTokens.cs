@@ -19,6 +19,7 @@ internal static class AudiobookNamingTokens
     {
         return Create(
             FirstNonEmpty(AuthorCredits.Primary(book.Authors ?? []), media == null ? null : ChooseAudioAuthor(media)),
+            JoinAuthors(book.Authors),
             FirstNonEmpty(book.Title, media?.Title, fallbackTitle),
             book.Subtitle, book.Edition, book.Series, book.SeriesNumber,
             string.Join(", ", (book.Narrators ?? []).Where(n => !string.IsNullOrWhiteSpace(n))),
@@ -33,7 +34,7 @@ internal static class AudiobookNamingTokens
     public static Dictionary<string, object> ForAudio(AudioMetadata metadata)
     {
         return Create(
-            ChooseAudioAuthor(metadata),
+            ChooseAudioAuthor(metadata), null,
             metadata.Title, metadata.Subtitle, metadata.Edition, metadata.Series,
             metadata.SeriesPosition?.ToString(CultureInfo.InvariantCulture),
             metadata.Narrator, metadata.Publisher, metadata.Language, metadata.Asin,
@@ -44,13 +45,15 @@ internal static class AudiobookNamingTokens
     }
 
     private static Dictionary<string, object> Create(
-        string? author, string? title, string? subtitle, string? edition,
+        string? author, string? authors, string? title, string? subtitle, string? edition,
         string? series, string? seriesNumber, string? narrator, string? publisher,
         string? language, string? asin, string? year, string? quality,
         int? diskNumber, int? chapterNumber) => new(StringComparer.OrdinalIgnoreCase)
         {
             ["Author"] = FirstNonEmpty(author, "Unknown Author"),
+            ["Authors"] = FirstNonEmpty(authors, author, "Unknown Author"),
             ["Title"] = FirstNonEmpty(title, "Unknown Title"),
+            ["TitleWithSubtitle"] = CombineTitleAndSubtitle(FirstNonEmpty(title, "Unknown Title"), subtitle),
             ["Subtitle"] = subtitle ?? string.Empty,
             ["Edition"] = edition ?? string.Empty,
             ["Series"] = series ?? string.Empty,
@@ -64,6 +67,20 @@ internal static class AudiobookNamingTokens
             ["DiskNumber"] = diskNumber is > 0 ? (object)diskNumber.Value : string.Empty,
             ["ChapterNumber"] = chapterNumber is > 0 ? (object)chapterNumber.Value : string.Empty
         };
+
+    // Every credited author, with translators, editors and the like left out as {Author} does.
+    private static string JoinAuthors(IReadOnlyList<string>? credits)
+    {
+        var named = (credits ?? []).Where(credit => !string.IsNullOrWhiteSpace(credit)).ToList();
+        var authors = named.Where(credit => !AuthorCredits.IsRoleCredit(credit)).ToList();
+        return string.Join(", ", (authors.Count > 0 ? authors : named).Select(credit => credit.Trim()));
+    }
+
+    private static string CombineTitleAndSubtitle(string title, string? subtitle) =>
+        string.IsNullOrWhiteSpace(subtitle)
+        || title.Contains(subtitle.Trim(), StringComparison.OrdinalIgnoreCase)
+            ? title
+            : $"{title}: {subtitle.Trim()}";
 
     // ffprobe reports bits per second; the displayed quality token is in kilobits per second.
     private static string? MediaQuality(AudioMetadata? metadata) =>

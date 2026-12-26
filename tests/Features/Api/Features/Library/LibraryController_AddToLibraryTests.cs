@@ -1184,6 +1184,159 @@ namespace Listenarr.Tests.Features.Api.Features.Library
         }
 
         [Fact]
+        public async Task AddToLibrary_WithExplicitNonRootDestination_PinsTheBasePath()
+        {
+            // Given a destination the user named rather than one the pattern produced
+            var controller = _provider.GetRequiredService<LibraryController>();
+            var destination = Path.Join(tempRoot, "Brandon Sanderson", "Mistborn 1 - The Final Empire");
+
+            // When the book is added there
+            var result = await controller.AddToLibrary(new LibraryController.AddToLibraryRequest
+            {
+                Metadata = new AudibleBookMetadata
+                {
+                    Title = "The Final Empire",
+                    Author = "Brandon Sanderson",
+                    Asin = "B0PINNED01"
+                },
+                Monitored = true,
+                DestinationPath = destination
+            });
+
+            // Then the folder is recorded as the user's choice, so organize leaves it alone
+            Assert.IsType<OkObjectResult>(result);
+            var stored = Assert.Single(await _audiobookRepository.GetAllAsync());
+            Assert.Equal(Path.GetFullPath(destination), stored.BasePath);
+            Assert.True(stored.BasePathIsUserPinned);
+        }
+
+        [Fact]
+        public async Task AddToLibrary_WithPatternGeneratedDestination_DoesNotPinTheBasePath()
+        {
+            // Given no destination at all, so the folder pattern owns the path
+            var controller = _provider.GetRequiredService<LibraryController>();
+
+            // When the book is added
+            var result = await controller.AddToLibrary(new LibraryController.AddToLibraryRequest
+            {
+                Metadata = new AudibleBookMetadata
+                {
+                    Title = "Pattern Generated Book",
+                    Author = "Pattern Author",
+                    Asin = "B0PINNED02"
+                },
+                Monitored = true
+            });
+
+            // Then the pattern keeps ownership of the folder
+            Assert.IsType<OkObjectResult>(result);
+            var stored = Assert.Single(await _audiobookRepository.GetAllAsync());
+            Assert.Equal(Path.GetFullPath(Path.Join(tempRoot, "Pattern Author")), stored.BasePath);
+            Assert.False(stored.BasePathIsUserPinned);
+        }
+
+        [Fact]
+        public async Task AddToLibrary_WithDestinationEqualToConfiguredRoot_DoesNotPinTheBasePath()
+        {
+            // Given a destination that is a configured root, which plan 03 turns into a
+            // pattern path rather than storing the root itself
+            var controller = _provider.GetRequiredService<LibraryController>();
+
+            // When the book is added there
+            var result = await controller.AddToLibrary(new LibraryController.AddToLibraryRequest
+            {
+                Metadata = new AudibleBookMetadata
+                {
+                    Title = "Root Destination Book",
+                    Author = "Root Author",
+                    Asin = "B0PINNED03"
+                },
+                Monitored = true,
+                DestinationPath = tempRoot
+            });
+
+            // Then the path came from the pattern, so it is not pinned
+            Assert.IsType<OkObjectResult>(result);
+            var stored = Assert.Single(await _audiobookRepository.GetAllAsync());
+            Assert.Equal(Path.GetFullPath(Path.Join(tempRoot, "Root Author")), stored.BasePath);
+            Assert.False(stored.BasePathIsUserPinned);
+        }
+
+        [Fact]
+        public async Task AddToLibrary_TwoBooksWithTheSameRootDestination_BothSucceed()
+        {
+            var controller = _provider.GetRequiredService<LibraryController>();
+
+            var first = await controller.AddToLibrary(new LibraryController.AddToLibraryRequest
+            {
+                Metadata = new AudibleBookMetadata
+                {
+                    Title = "First Root Book",
+                    Author = "First Author",
+                    Asin = "B0ROOT000A"
+                },
+                Monitored = true,
+                DestinationPath = tempRoot
+            });
+            var second = await controller.AddToLibrary(new LibraryController.AddToLibraryRequest
+            {
+                Metadata = new AudibleBookMetadata
+                {
+                    Title = "Second Root Book",
+                    Author = "Second Author",
+                    Asin = "B0ROOT000B"
+                },
+                Monitored = true,
+                DestinationPath = tempRoot
+            });
+
+            Assert.IsType<OkObjectResult>(first);
+            Assert.IsType<OkObjectResult>(second);
+            var stored = await _audiobookRepository.GetAllAsync();
+            Assert.Equal(2, stored.Count);
+            Assert.Equal(2, stored.Select(book => book.BasePath).Distinct().Count());
+        }
+
+        [Fact]
+        public async Task AddToLibrary_InPlaceAddIntoFolderHoldingLooseBooks_IsAllowed()
+        {
+            // A folder of loose .m4b files legitimately holds several books. FileAction.None
+            // registers by file, not by folder, so exclusive folder ownership is not required.
+            var sharedFolder = Path.Join(tempRoot, "Loose Author");
+            Directory.CreateDirectory(sharedFolder);
+            await File.WriteAllTextAsync(Path.Join(sharedFolder, "first.m4b"), "first");
+            await File.WriteAllTextAsync(Path.Join(sharedFolder, "second.m4b"), "second");
+            var existing = new AudiobookBuilder()
+                .WithTitle("First Loose Book")
+                .WithBasePath(sharedFolder)
+                .Build();
+            existing.Asin = "B0LOOSE00A";
+            await _audiobookRepository.AddAsync(existing);
+
+            var result = await _provider.GetRequiredService<LibraryController>().AddToLibrary(
+                new LibraryController.AddToLibraryRequest
+                {
+                    Metadata = new AudibleBookMetadata
+                    {
+                        Title = "Second Loose Book",
+                        Author = "Loose Author",
+                        Asin = "B0LOOSE00B"
+                    },
+                    Monitored = true,
+                    DestinationPath = sharedFolder
+                });
+
+            Assert.IsType<OkObjectResult>(result);
+            var stored = await _audiobookRepository.GetAllAsync();
+            Assert.Equal(2, stored.Count);
+            Assert.All(
+                stored,
+                book => Assert.Equal(
+                    Path.GetFullPath(sharedFolder),
+                    Path.GetFullPath(book.BasePath!)));
+        }
+
+        [Fact]
         public async Task AddToLibrary_InvalidLegacyRootDoesNotBlockValidConfiguredDestination()
         {
             var invalidLegacyRoot = "invalid\0legacy-root";

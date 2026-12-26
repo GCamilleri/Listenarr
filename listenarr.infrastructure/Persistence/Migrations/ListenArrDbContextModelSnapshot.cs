@@ -243,6 +243,9 @@ namespace Listenarr.Infrastructure.Persistence.Migrations
                     b.Property<string>("BasePath")
                         .HasColumnType("TEXT");
 
+                    b.Property<bool>("BasePathIsUserPinned")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("Description")
                         .HasColumnType("TEXT");
 

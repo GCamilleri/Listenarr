@@ -22,7 +22,8 @@ public partial class AudiobookRepository
         FileSystemPathSemantics sourceSemantics,
         FileSystemPathSemantics targetSemantics,
         CancellationToken ct = default,
-        FileSystemCaseSensitivityMode targetCaseSensitivityMode = FileSystemCaseSensitivityMode.Auto) =>
+        FileSystemCaseSensitivityMode targetCaseSensitivityMode = FileSystemCaseSensitivityMode.Auto,
+        bool? basePathIsUserPinned = null) =>
         RewritePathReferencesCoreAsync(
             audiobookId,
             sourceBasePath,
@@ -32,7 +33,7 @@ public partial class AudiobookRepository
             targetCaseSensitivityMode,
             targetPhysicalObjectIdentities: null,
             targetPhysicalIdentityObservedAtUtc: null,
-            ct);
+            ct, basePathIsUserPinned: basePathIsUserPinned);
 
     public Task<bool> RewriteMovedPathReferencesAsync(
         int audiobookId,
@@ -84,7 +85,8 @@ public partial class AudiobookRepository
         IReadOnlyDictionary<string, string>? targetPhysicalObjectIdentities,
         DateTime? targetPhysicalIdentityObservedAtUtc,
         CancellationToken ct,
-        MovePlacementCoordinates? placement = null)
+        MovePlacementCoordinates? placement = null,
+        bool? basePathIsUserPinned = null)
     {
         try
         {
@@ -106,6 +108,10 @@ public partial class AudiobookRepository
                 targetPhysicalObjectIdentities,
                 targetPhysicalIdentityObservedAtUtc,
                 placement);
+            if (basePathIsUserPinned.HasValue)
+            {
+                audiobook.BasePathIsUserPinned = basePathIsUserPinned.Value;
+            }
             await _db.SaveChangesAsync(ct);
             return true;
         }

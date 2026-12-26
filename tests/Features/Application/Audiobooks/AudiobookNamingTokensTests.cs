@@ -12,7 +12,9 @@ public sealed class AudiobookNamingTokensTests : BaseTests
     public static TheoryData<string, string, string, string> TokenCases => new()
     {
         { "Author", "Catalog Author", "Catalog Author", "Audio Author" },
+        { "Authors", "Catalog Author, Coauthor", "Catalog Author, Coauthor", "Audio Author" },
         { "Title", "Catalog Book", "Catalog Book", "Audio Book" },
+        { "TitleWithSubtitle", "Catalog Book - Catalog Subtitle", "Catalog Book - Catalog Subtitle", "Audio Book - Audio Subtitle" },
         { "Subtitle", "Catalog Subtitle", "Catalog Subtitle", "Audio Subtitle" },
         { "Edition", "Revised", "Revised", "Unabridged" },
         { "Series", "Catalog Series", "Catalog Series", "Audio Series" },
@@ -102,6 +104,30 @@ public sealed class AudiobookNamingTokensTests : BaseTests
         Assert.Equal(File(bookValue) + ".m4b", AudiobookDestinationPlanner.RenderFile(settings, naming, book, ".m4b", true, media: audio, diskNumber: 2, chapterNumber: 7));
     }
 
+    [Fact]
+    public void TitleWithSubtitle_DoesNotRepeatASubtitleAlreadyInTheTitle()
+    {
+        var tokens = AudiobookNamingTokens.ForBook(new Audiobook
+        {
+            Title = "The Final Empire: Mistborn Book 1",
+            Subtitle = "Mistborn Book 1"
+        });
+
+        Assert.Equal("The Final Empire: Mistborn Book 1", tokens["TitleWithSubtitle"]);
+    }
+
+    [Fact]
+    public void Authors_LeavesOutContributorsLikeTheAuthorTokenDoes()
+    {
+        var tokens = AudiobookNamingTokens.ForBook(new Audiobook
+        {
+            Title = "Good Omens",
+            Authors = ["Terry Pratchett", "Neil Gaiman", "Someone Else - translator"]
+        });
+
+        Assert.Equal("Terry Pratchett, Neil Gaiman", tokens["Authors"]);
+    }
+
     [Theory]
     [InlineData("{SeriesNumber}", "4", "4")]
     [InlineData("{seriesnumber:00}", "4", "04")]
@@ -150,7 +176,12 @@ public sealed class AudiobookNamingTokensTests : BaseTests
         var naming = _provider.GetRequiredService<IFileNamingService>();
         var tokens = AudiobookNamingTokens.ForBook(new Audiobook(), diskNumber: 0, chapterNumber: -1);
         var variable = "{" + token + "}";
-        var expected = token switch { "Author" => "Book - Unknown Author", "Title" => "Book - Unknown Title", _ => "Book" };
+        var expected = token switch
+        {
+            "Author" or "Authors" => "Book - Unknown Author",
+            "Title" or "TitleWithSubtitle" => "Book - Unknown Title",
+            _ => "Book"
+        };
         Assert.Equal(expected, naming.ApplyNamingPattern($"Book - {variable}", tokens, true));
         Assert.Equal(expected, naming.ApplyNamingPattern($"Book - {variable}", new AudibleBookMetadata(), true));
         Assert.Equal(expected, naming.ApplyNamingPattern($"Book - {variable}", new AudioMetadata(), true));

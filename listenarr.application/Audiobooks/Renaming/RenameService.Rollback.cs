@@ -9,6 +9,7 @@ public partial class RenameService
         Audiobook audiobook) =>
         new(
             audiobook.BasePath,
+            audiobook.BasePathIsUserPinned,
             audiobook.FilePath,
             audiobook.FileSize,
             (audiobook.Files ?? [])
@@ -19,6 +20,7 @@ public partial class RenameService
         AudiobookPathRollbackState rollbackState)
     {
         audiobook.BasePath = rollbackState.BasePath;
+        audiobook.BasePathIsUserPinned = rollbackState.BasePathIsUserPinned;
         audiobook.FilePath = rollbackState.LegacyFilePath;
         audiobook.FileSize = rollbackState.FileSize;
         foreach (var file in audiobook.Files ?? [])
@@ -202,6 +204,7 @@ public partial class RenameService
 
     private sealed record AudiobookPathRollbackState(
         string? BasePath,
+        bool BasePathIsUserPinned,
         string? LegacyFilePath,
         long? FileSize,
         IReadOnlyDictionary<int, AudiobookFilePathState> FileStates);

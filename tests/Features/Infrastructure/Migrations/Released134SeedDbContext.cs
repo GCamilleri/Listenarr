@@ -10,6 +10,7 @@ internal sealed class Released134SeedDbContext(DbContextOptions<ListenArrDbConte
     {
         base.OnModelCreating(modelBuilder);
         modelBuilder.Entity<Audiobook>().Ignore(audiobook => audiobook.Added);
+        modelBuilder.Entity<Audiobook>().Ignore(audiobook => audiobook.BasePathIsUserPinned);
         modelBuilder.Entity<MoveJob>().Ignore(job => job.PlacementSourcePath);
         modelBuilder.Entity<MoveJob>().Ignore(job => job.PlacementTargetPath);
     }

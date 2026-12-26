@@ -181,7 +181,8 @@ namespace Listenarr.Application.Audiobooks.Renaming
             string? currentBasePath,
             ApplicationSettings settings,
             List<RootFolder> rootFolders,
-            FileSystemPathSemantics semantics)
+            FileSystemPathSemantics semantics,
+            bool keepCurrent)
         {
             if (string.IsNullOrWhiteSpace(currentBasePath))
             {
@@ -202,6 +203,11 @@ namespace Listenarr.Application.Audiobooks.Renaming
             var normalizedCurrent = RequireStoredAbsolutePathForHost(
                 currentBasePath,
                 "The audiobook base path is unavailable on the current host.");
+            if (keepCurrent)
+            {
+                return (normalizedCurrent, true);
+            }
+
             var matchingRootPath = rootFolders
                 .Select(root => TryResolveStoredAbsolutePathForHost(root.Path))
                 .Where(path => path != null

@@ -1,3 +1,6 @@
+using Listenarr.Domain.Common;
+using Microsoft.Extensions.Logging;
+
 namespace Listenarr.Application.Audiobooks.Catalog;
 
 public partial class LibraryAddService
@@ -17,6 +20,7 @@ public partial class LibraryAddService
             return ValidationFailure(plan.ErrorCode, plan.ErrorMessage!, plan.RejectedPath);
 
         audiobook.BasePath = plan.BasePath;
+        audiobook.BasePathIsUserPinned = plan.IsUserChosen;
 
         cancellationToken.ThrowIfCancellationRequested();
         var existingDestinationOwner = await FindExistingDestinationOwnerAsync(
@@ -35,10 +39,21 @@ public partial class LibraryAddService
                 return AlreadyExists(existingDestinationOwner);
             }
 
-            return ValidationFailure(
-                "destination_path_blocked",
-                "Destination is already assigned to another audiobook in the library.",
-                audiobook.BasePath);
+            // An in-place add points at a folder that already holds this book's files, and
+            // registration there is by file rather than by folder. A folder holding several
+            // loose books is legitimate, so exclusive folder ownership is not required.
+            if (!plan.IsUserChosen || !DestinationHoldsExistingFiles(audiobook.BasePath!))
+            {
+                return ValidationFailure(
+                    "destination_path_blocked",
+                    "Destination is already assigned to another audiobook in the library.",
+                    audiobook.BasePath);
+            }
+
+            _logger.LogInformation(
+                "Allowing an in-place add to share library folder {BasePath} with audiobook {ExistingAudiobookId}",
+                LogRedaction.SanitizeFilePath(audiobook.BasePath),
+                existingDestinationOwner.Id);
         }
 
         var destinationBlockingReason = await _destinationMutationGuard.GetBlockingReasonAsync(
@@ -50,5 +65,24 @@ public partial class LibraryAddService
                 "destination_path_blocked",
                 destinationBlockingReason,
                 audiobook.BasePath);
+    }
+
+    private bool DestinationHoldsExistingFiles(string destinationPath)
+    {
+        try
+        {
+            return _fileSystem.DirectoryExists(destinationPath)
+                && _fileSystem
+                    .EnumerateFiles(destinationPath, "*.*", SearchOption.TopDirectoryOnly)
+                    .Any(FileUtils.IsAudioFile);
+        }
+        catch (Exception exception) when (exception is
+            IOException or UnauthorizedAccessException or ArgumentException
+                or NotSupportedException or PathTooLongException
+                or System.Security.SecurityException)
+        {
+            // Fail closed: without proof of existing files this is not an in-place add.
+            return false;
+        }
     }
 }

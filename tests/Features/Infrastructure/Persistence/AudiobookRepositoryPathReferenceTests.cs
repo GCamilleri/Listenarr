@@ -52,6 +52,41 @@ public sealed class AudiobookRepositoryPathReferenceTests : BaseTests
         Assert.IsType<DbUpdateException>(exception.InnerException);
     }
 
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task RewritePathReferences_ChangesThePinOnlyWhenTheCallerSaysSo(
+        bool? requestedPin,
+        bool expectedPin)
+    {
+        var source = Path.GetFullPath("path-rewrite-source");
+        var target = Path.GetFullPath("path-rewrite-target");
+        await using var db = new ListenArrDbContext(
+            new DbContextOptionsBuilder<ListenArrDbContext>()
+                .UseInMemoryDatabase(Guid.NewGuid().ToString("N"))
+                .Options);
+        var audiobook = new Audiobook
+        {
+            Title = "Pinned Book",
+            BasePath = source,
+            BasePathIsUserPinned = true
+        };
+        db.Audiobooks.Add(audiobook);
+        await db.SaveChangesAsync();
+
+        Assert.True(await new AudiobookRepository(db).RewritePathReferencesAsync(
+            audiobook.Id,
+            source,
+            target,
+            FileSystemPathSemantics.CurrentHostDefault,
+            FileSystemPathSemantics.CurrentHostDefault,
+            basePathIsUserPinned: requestedPin));
+
+        Assert.Equal(target, audiobook.BasePath);
+        Assert.Equal(expectedPin, audiobook.BasePathIsUserPinned);
+    }
+
     private sealed class ThrowingSaveChangesInterceptor : SaveChangesInterceptor
     {
         public override ValueTask<InterceptionResult<int>> SavingChangesAsync(

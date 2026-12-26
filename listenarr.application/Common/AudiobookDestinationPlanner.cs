@@ -4,7 +4,7 @@ namespace Listenarr.Application.Common;
 
 public static class AudiobookDestinationPlanner
 {
-    public sealed record Plan(string? BasePath, string? SelectedRoot, string? ErrorCode = null, string? ErrorMessage = null, string? RejectedPath = null);
+    public sealed record Plan(string? BasePath, string? SelectedRoot, string? ErrorCode = null, string? ErrorMessage = null, string? RejectedPath = null, bool IsUserChosen = false);
 
     public static async Task<Plan> ResolveAsync(
         Audiobook audiobook, string? destinationPath, string? destinationRoot,
@@ -44,6 +44,21 @@ public static class AudiobookDestinationPlanner
         }
 
         var candidate = destinationPath;
+        // A configured root is a library, not a book folder. Storing it verbatim makes the
+        // book claim the whole root and blocks the next add into it, so plan the folder
+        // pattern beneath it instead.
+        if (!string.IsNullOrWhiteSpace(candidate)
+            && FindEquivalentRoot(candidate, configuredRoots, allowedRoots) is { } destinationAsRoot)
+        {
+            if (selectedRoot != null
+                && !fileSystem.TryValidateMutationTarget(destinationAsRoot, [selectedRoot], out _, out _))
+                return new(null, null, "destination_path_outside_roots", "DestinationPath must be inside DestinationRoot.", destinationAsRoot);
+            settings ??= await configuration.GetApplicationSettingsAsync();
+            ct.ThrowIfCancellationRequested();
+            selectedRoot = destinationAsRoot;
+            candidate = null;
+        }
+
         var generated = string.IsNullOrWhiteSpace(candidate);
         if (generated)
         {
@@ -62,7 +77,33 @@ public static class AudiobookDestinationPlanner
             return new(null, null, "destination_path_outside_roots", "DestinationPath must be inside a configured root folder or output path", normalized);
         if (selectedRoot != null && !fileSystem.TryValidateMutationTarget(normalized, [selectedRoot], out _, out _))
             return new(null, null, "destination_path_outside_roots", "DestinationPath must be inside DestinationRoot.", normalized);
-        return new(normalized, selectedRoot);
+        // The add form sends DestinationRoot beside an untouched preview path, so a path on
+        // its own is the one the user typed or picked.
+        var userChosen = !generated && string.IsNullOrWhiteSpace(destinationRoot);
+        return new(normalized, selectedRoot, IsUserChosen: userChosen);
+    }
+
+    private static string? FindEquivalentRoot(
+        string candidate, IReadOnlyCollection<RootFolder> configuredRoots, IReadOnlyCollection<string> allowedRoots)
+    {
+        if (FileUtils.HasLeadingWhitespaceBeforeRootedPath(candidate)
+            || !FileUtils.TryNormalizeUserProvidedDirectoryPathForCurrentOs(candidate,
+                out var normalized, out _, rejectParentTraversal: true)
+            || !FileSystemPathIdentity.TryDetectAbsoluteSyntaxForHost(normalized, out var syntax))
+            return null;
+
+        // Differences in case count as the same folder only where the root is known to ignore case.
+        foreach (var rootPath in allowedRoots)
+        {
+            var ignoresCase = configuredRoots.Any(root =>
+                root.ResolvedCaseSensitivity == FileSystemCaseSensitivity.Insensitive
+                && FileUtils.GetValidMutationRootsForCurrentOs([root.Path]).Contains(rootPath, StringComparer.Ordinal));
+            var semantics = new FileSystemPathSemantics(syntax,
+                ignoresCase ? FileSystemCaseSensitivity.Insensitive : FileSystemCaseSensitivity.Sensitive);
+            if (FileSystemPathIdentity.AreEquivalent(rootPath, normalized, semantics))
+                return rootPath;
+        }
+        return null;
     }
 
     public static string Render(Audiobook audiobook, ApplicationSettings settings, IFileNamingService naming, bool isMultiFile = false)

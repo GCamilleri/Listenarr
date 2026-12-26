@@ -345,6 +345,39 @@ describe('library import automatic matching (issue #1237)', () => {
     expect(store.items[book.id]?.selected).toBe(false)
   })
 
+  it('retries a row on the next run when the provider did not answer', async () => {
+    const { useLibraryImportStore } = await import('@/stores/libraryImport')
+    const store = useLibraryImportStore()
+    const book = scannedBook('Book', 'Book', 'An Author')
+    store.items = { [book.id]: book }
+    advancedSearch.mockRejectedValueOnce(Object.assign(new Error('unavailable'), { status: 503 }))
+
+    store.startProcessing()
+    await vi.waitFor(() => expect(store.isProcessing).toBe(false))
+    expect(store.items[book.id]).toMatchObject({ hasSearched: false, isSearching: false })
+
+    advancedSearch.mockResolvedValue([result('B00TEST001', 'Book', 'An Author')])
+    store.startProcessing()
+    await vi.waitFor(() => expect(store.items[book.id]?.selectedMatch?.asin).toBe('B00TEST001'))
+  })
+
+  it('does not take another book of the series for "Mistborn, The Final Empire"', async () => {
+    const book = {
+      ...scannedBook('Mistborn 1', 'Mistborn, The Final Empire', 'Brandon Sanderson'),
+      detectedDurationSeconds: 1479 * 60,
+    }
+    const secretHistory = {
+      ...result('B01BZ8XVV0', 'Mistborn: Secret History', 'Brandon Sanderson'),
+      runtime: 329,
+    }
+    const wellOfAscension = {
+      ...result('B002UZKYBG', 'The Well of Ascension', 'Brandon Sanderson'),
+      runtime: 1736,
+    }
+
+    expect((await matchOne(book, [secretHistory, wellOfAscension])).selectedMatch).toBeNull()
+  })
+
   it('drops metadata arriving after its row was removed', async () => {
     let finish!: (value: SearchResult) => void
     getAudibleMetadata.mockReturnValueOnce(

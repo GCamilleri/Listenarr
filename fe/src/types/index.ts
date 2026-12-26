@@ -1114,6 +1114,8 @@ export interface ManualImportRequest {
   action?: 'none' | 'move' | 'copy' | 'hardlink/copy'
   includeCompanionFiles?: boolean
   cleanupEmptySourceFolders?: boolean
+  // Add files to a book that already has files even when nothing shows they are the same book
+  allowMergeIntoExistingAudiobook?: boolean
   items?: ManualImportRequestItem[]
 }
 

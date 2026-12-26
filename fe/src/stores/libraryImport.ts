@@ -19,6 +19,7 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { diagnosticFailure } from '@/services/diagnosticContext'
 import { apiService } from '@/services/api'
+import { startConfirmedManualImport } from '@/services/manualImport'
 import { getApiDisplayMessage, getApiValidationError } from '@/services/apiErrors'
 import { signalRService } from '@/services/signalr'
 import { logger } from '@/utils/logger'
@@ -581,12 +582,15 @@ export const useLibraryImportStore = defineStore('libraryImport', () => {
           },
         }
         _persistMatches()
-      } catch {
+      } catch (e) {
+        // A provider that did not answer has said nothing about the book, so leave the row
+        // unsearched for the next Start Matching.
+        const providerUnavailable = (e as { status?: number } | null)?.status === 503
         const current = items.value[id]
         if (current && matchingRows.get(id) === run && rootFolderId.value === folderId)
           items.value = {
             ...items.value,
-            [id]: { ...current, isSearching: false, hasSearched: true },
+            [id]: { ...current, isSearching: false, hasSearched: !providerUnavailable },
           }
       } finally {
         if (matchingRows.get(id) === run) matchingRows.delete(id)
@@ -765,7 +769,7 @@ export const useLibraryImportStore = defineStore('libraryImport', () => {
         if (importAction !== 'none' && !expectedBasePath?.trim()) {
           throw new Error('The server did not confirm the audiobook library folder.')
         }
-        const importResult = await apiService.startManualImport({
+        const importResult = await startConfirmedManualImport({
           path: item.folderPath,
           mode: 'interactive',
           action: importAction,

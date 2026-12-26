@@ -349,6 +349,7 @@ import {
   ModalFooter,
 } from '@/components/feedback' /* keep ModalFooter for footer layout */
 import { apiService } from '@/services/api'
+import { startConfirmedManualImport } from '@/services/manualImport'
 import { useLibraryStore } from '@/stores/library'
 import { useConfigurationStore } from '@/stores/configuration'
 import { useFilesystemReadinessStore } from '@/stores/filesystemReadiness'
@@ -734,7 +735,7 @@ const importSelected = async () => {
       items: payloadItems,
       action: action.value || 'hardlink/copy',
     }
-    const resp = await apiService.startManualImport(manualPayload)
+    const resp = await startConfirmedManualImport(manualPayload)
     emit('imported', { imported: resp.importedCount ?? selected.length })
     close()
   } catch (err) {

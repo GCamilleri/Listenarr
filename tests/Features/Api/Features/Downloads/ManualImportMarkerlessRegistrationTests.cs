@@ -133,6 +133,8 @@ public sealed class ManualImportMarkerlessRegistrationTests : BaseTests
             Path = source,
             Action = FileAction.Move,
             Mode = "interactive",
+            // The second file carries no tags; these tests are about ordering, not matching.
+            AllowMergeIntoExistingAudiobook = true,
             IncludeCompanionFiles = true,
             Items = [new ManualImportItemDto { FullPath = firstSource, MatchedAudiobookId = book.Id }]
         };
@@ -237,6 +239,8 @@ public sealed class ManualImportMarkerlessRegistrationTests : BaseTests
         {
             Path = sourceRoot,
             Mode = "interactive",
+            // The second file carries no tags; these tests are about ordering, not matching.
+            AllowMergeIntoExistingAudiobook = true,
             Action = FileAction.Move,
             Items = [new ManualImportItemDto { FullPath = incoming, MatchedAudiobookId = importBook.Id }]
         });
@@ -383,6 +387,8 @@ public sealed class ManualImportMarkerlessRegistrationTests : BaseTests
         {
             Path = sourceRoot,
             Mode = "interactive",
+            // The second file carries no tags; these tests are about ordering, not matching.
+            AllowMergeIntoExistingAudiobook = true,
             Action = FileAction.Move,
             Items = [new ManualImportItemDto { FullPath = incoming, MatchedAudiobookId = importBook.Id }]
         };
@@ -708,6 +714,8 @@ public sealed class ManualImportMarkerlessRegistrationTests : BaseTests
         {
             Path = sourceRoot,
             Mode = "interactive",
+            // The second file carries no tags; these tests are about ordering, not matching.
+            AllowMergeIntoExistingAudiobook = true,
             Action = FileAction.Move,
             Items = [new ManualImportItemDto { FullPath = incoming, MatchedAudiobookId = importBook.Id }]
         };
@@ -857,6 +865,8 @@ public sealed class ManualImportMarkerlessRegistrationTests : BaseTests
         {
             Path = sourceRoot,
             Mode = "interactive",
+            // The second file carries no tags; these tests are about ordering, not matching.
+            AllowMergeIntoExistingAudiobook = true,
             Action = FileAction.Move,
             Items = [new ManualImportItemDto { FullPath = incoming, MatchedAudiobookId = importBook.Id }]
         });
@@ -1047,6 +1057,8 @@ public sealed class ManualImportMarkerlessRegistrationTests : BaseTests
         {
             Path = sourceRoot,
             Mode = "interactive",
+            // The second file carries no tags; these tests are about ordering, not matching.
+            AllowMergeIntoExistingAudiobook = true,
             Action = FileAction.Move,
             Items = [new ManualImportItemDto { FullPath = incoming, MatchedAudiobookId = importBook.Id }]
         };

@@ -17,6 +17,7 @@ public partial class ManualImportController
         ApplicationSettings settings,
         bool hasMultipleFile,
         Guid compatibilityBatchId,
+        ManualImportGuardContext guardContext,
         CancellationToken cancellationToken)
     {
         try
@@ -114,6 +115,11 @@ public partial class ManualImportController
                         "The selected existing-file folder does not match the audiobook library folder.",
                         item.FullPath);
                 }
+
+                var inPlaceRefusal = await EvaluateMergeGuardAsync(
+                    guardContext, audiobook, metadata: null, item.FullPath,
+                    item.FullPath, sourceSemantics, cancellationToken);
+                if (inPlaceRefusal != null) return inPlaceRefusal;
 
                 var registered = await _audiobookScanService.RegisterExistingFileAsync(
                     audiobook.Id,
@@ -292,6 +298,14 @@ public partial class ManualImportController
                     Audiobook = audiobook
                 };
             }
+
+            var refusal = await EvaluateMergeGuardAsync(
+                    guardContext, audiobook, metadata, item.FullPath,
+                    destinationPath, destinationSemantics, cancellationToken)
+                ?? await EvaluateSharedFolderGuardAsync(
+                    guardContext, audiobook, authoritativeBasePath, item.FullPath,
+                    rootFolders, destinationSemantics, cancellationToken);
+            if (refusal != null) return refusal;
 
             var publicationPlan = _filePublicationCapabilityResolver == null
                 ? FilePublicationPlan.Durable(action)

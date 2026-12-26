@@ -36,6 +36,14 @@ namespace Listenarr.Api.Dtos.ManualImport
         [JsonPropertyName("cleanupEmptySourceFolders")]
         public bool CleanupEmptySourceFolders { get; set; }
 
+        /// <summary>
+        /// Allows adding files to an audiobook that already has files when nothing in the
+        /// new files shows that they are the same book. Off by default, because a wrong
+        /// match would mix two books in one folder.
+        /// </summary>
+        [JsonPropertyName("allowMergeIntoExistingAudiobook")]
+        public bool AllowMergeIntoExistingAudiobook { get; set; }
+
         [JsonPropertyName("items")]
         public List<ManualImportItemDto>? Items { get; set; }
     }

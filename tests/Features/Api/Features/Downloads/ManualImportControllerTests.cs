@@ -144,6 +144,7 @@ namespace Listenarr.Tests.Features.Api.Features.Downloads
         {
             var repoMock = new Mock<IAudiobookRepository>();
             repoMock.Setup(r => r.GetByIdAsync(It.IsAny<int>())).ReturnsAsync((int id) => id == book.Id ? book : null);
+            repoMock.Setup(r => r.GetAllAsync()).ReturnsAsync([book]);
             repoMock.Setup(r => r.GetByIdSnapshotAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync((int id, CancellationToken _) => id == book.Id ? book : null);
             repoMock.Setup(r => r.UpdateAsync(It.IsAny<Audiobook>())).ReturnsAsync(true);
@@ -159,6 +160,21 @@ namespace Listenarr.Tests.Features.Api.Features.Downloads
                 .ReturnsAsync(Guid.NewGuid());
 
             return scanMock;
+        }
+
+        private static IAudiobookFileRepository CreateFileRepository(params AudiobookFile[] files)
+        {
+            var repository = new Mock<IAudiobookFileRepository>();
+            repository
+                .Setup(candidate => candidate.GetByAudiobookIdAsync(
+                    It.IsAny<int>(),
+                    It.IsAny<CancellationToken>()))
+                .ReturnsAsync((int audiobookId, CancellationToken _) =>
+                    files.Where(file => file.AudiobookId == audiobookId).ToList());
+            repository
+                .Setup(candidate => candidate.GetAllAsync(It.IsAny<CancellationToken>()))
+                .ReturnsAsync(files.ToList());
+            return repository.Object;
         }
 
         public ManualImportController GetController(
@@ -177,7 +193,8 @@ namespace Listenarr.Tests.Features.Api.Features.Downloads
             IMoveQueueService moveQueueServiceOverride = null,
             ILibraryFilesystemMutationGate filesystemMutationGate = null,
             IFileRegistrationRecoveryService registrationRecoveryServiceOverride = null,
-            IAudiobookScanService audiobookScanService = null)
+            IAudiobookScanService audiobookScanService = null,
+            IAudiobookFileRepository audiobookFileRepository = null)
         {
             repoMock ??= GetRepoMock(book);
             scanMock ??= GetScanMock();
@@ -413,8 +430,93 @@ namespace Listenarr.Tests.Features.Api.Features.Downloads
                 registrationRecoveryServiceOverride ?? registrationRecoveryService.Object,
                 moveQueueServiceOverride ?? moveQueueService.Object,
                 directoryOwnershipStore,
-                filesystemMutationGate ?? TestLibraryFilesystemReadiness.Ready()
+                filesystemMutationGate ?? TestLibraryFilesystemReadiness.Ready(),
+                audiobookFileRepository ?? CreateFileRepository()
             );
+        }
+
+        [Theory]
+        [InlineData("Different Book", false, true, false)]
+        [InlineData("Different Book", true, true, true)]
+        [InlineData("Target Book", false, true, true)]
+        // The files the library knew about are gone, so there is nothing to mix with.
+        [InlineData("Different Book", false, false, true)]
+        public async Task Start_BookAlreadyHasFiles_NeedsEvidenceOrPermission(
+            string incomingName, bool allowMerge, bool existingFilePresent, bool expectedSuccess)
+        {
+            var root = CreateTempDirectory("listenarr-merge-guard-root");
+            var bookFolder = Path.Join(root, "Author", "Target Book");
+            Directory.CreateDirectory(bookFolder);
+            var existingFile = Path.Join(bookFolder, "existing.m4b");
+            if (existingFilePresent) await File.WriteAllTextAsync(existingFile, "existing");
+            var sourceDir = CreateTempDirectory("listenarr-merge-guard-src");
+            var sourceFile = Path.Join(sourceDir, $"{incomingName}.mp3");
+            await File.WriteAllTextAsync(sourceFile, "incoming");
+            var book = new Audiobook { Id = 301, Title = "Target Book", Authors = ["Author"], BasePath = bookFolder };
+            var controller = GetController(
+                book,
+                new ApplicationSettings { OutputPath = root, FileNamingPattern = "{Title}" },
+                rootFolders: [new RootFolder { Id = 1, Name = "Library", Path = root }],
+                audiobookFileRepository: CreateFileRepository(
+                    new AudiobookFile { Id = 1, AudiobookId = book.Id, Path = existingFile }));
+
+            var action = await controller.Start(new ManualImportRequestDto
+            {
+                Path = sourceDir,
+                Mode = "interactive",
+                Action = FileAction.Copy,
+                AllowMergeIntoExistingAudiobook = allowMerge,
+                Items = [new ManualImportItemDto { FullPath = sourceFile, MatchedAudiobookId = book.Id }]
+            });
+
+            var result = SingleResult(action);
+            Assert.True(expectedSuccess == result.Success, result.Error);
+            Assert.Equal(bookFolder, book.BasePath);
+            if (!expectedSuccess)
+            {
+                Assert.Equal(ManualImportMergeGuard.RefusalWarningCode, result.WarningCode);
+                Assert.Equal([existingFile], Directory.GetFiles(root, "*", SearchOption.AllDirectories));
+            }
+        }
+
+        [Fact]
+        public async Task Start_BookFolderHoldsAnotherBook_IsRefusedWithoutPublishing()
+        {
+            var root = CreateTempDirectory("listenarr-shared-folder-root");
+            var authorFolder = Path.Join(root, "Author");
+            var otherFile = Path.Join(authorFolder, "Other Book", "other.m4b");
+            Directory.CreateDirectory(Path.GetDirectoryName(otherFile)!);
+            await File.WriteAllTextAsync(otherFile, "other");
+            var sourceDir = CreateTempDirectory("listenarr-shared-folder-src");
+            var sourceFile = Path.Join(sourceDir, "incoming.mp3");
+            await File.WriteAllTextAsync(sourceFile, "incoming");
+            var book = new Audiobook { Id = 302, Title = "Target Book", Authors = ["Author"], BasePath = authorFolder };
+            var controller = GetController(
+                book,
+                new ApplicationSettings { OutputPath = root, FileNamingPattern = "{Title}" },
+                rootFolders: [new RootFolder { Id = 1, Name = "Library", Path = root }],
+                audiobookFileRepository: CreateFileRepository(
+                    new AudiobookFile { Id = 1, AudiobookId = 999, Path = otherFile }));
+
+            var action = await controller.Start(new ManualImportRequestDto
+            {
+                Path = sourceDir,
+                Mode = "interactive",
+                Action = FileAction.Copy,
+                Items = [new ManualImportItemDto { FullPath = sourceFile, MatchedAudiobookId = book.Id }]
+            });
+
+            var result = SingleResult(action);
+            Assert.False(result.Success);
+            Assert.Equal(ManualImportSharedFolderGuard.RefusalWarningCode, result.WarningCode);
+            Assert.Equal([otherFile], Directory.GetFiles(root, "*", SearchOption.AllDirectories));
+        }
+
+        private static ManualImportResultDto SingleResult(Microsoft.AspNetCore.Mvc.ActionResult<object> action)
+        {
+            var ok = Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(action.Result);
+            return Assert.Single(Assert.IsAssignableFrom<IEnumerable<ManualImportResultDto>>(
+                ok.Value!.GetType().GetProperty("results")!.GetValue(ok.Value)));
         }
 
         [Theory]
@@ -2877,6 +2979,7 @@ namespace Listenarr.Tests.Features.Api.Features.Downloads
             repoMock.Setup(r => r.GetByIdAsync(firstBook.Id)).ReturnsAsync(firstBook);
             repoMock.Setup(r => r.GetByIdAsync(secondBook.Id)).ReturnsAsync(secondBook);
             repoMock.Setup(r => r.UpdateAsync(It.IsAny<Audiobook>())).ReturnsAsync(true);
+            repoMock.Setup(r => r.GetAllAsync()).ReturnsAsync([firstBook, secondBook]);
 
             var attemptedDestinations = new List<string>();
             var callCount = 0;

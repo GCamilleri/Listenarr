@@ -41,6 +41,7 @@ public partial class ManualImportController : ControllerBase
     private readonly IFilePublicationCapabilityResolver?
         _filePublicationCapabilityResolver;
     private readonly IAudiobookFileService _audiobookFileService;
+    private readonly IAudiobookFileRepository _audiobookFileRepository;
     private readonly IFileSystem _fileSystem;
     private readonly IFileSystemSemanticsResolver _semanticsResolver;
     private readonly IFilesystemMutationCoordinator _filesystemMutationCoordinator;
@@ -75,6 +76,7 @@ public partial class ManualImportController : ControllerBase
         IMoveQueueService moveQueueService,
         ILibraryDirectoryOwnershipStore directoryOwnershipStore,
         ILibraryFilesystemMutationGate filesystemMutationGate,
+        IAudiobookFileRepository audiobookFileRepository,
         ManualImportPathPlanner? pathPlanner = null,
         ManualImportCompanionImporter? companionImporter = null,
         IFilePublicationCapabilityResolver? filePublicationCapabilityResolver = null,
@@ -97,6 +99,8 @@ public partial class ManualImportController : ControllerBase
         _filePublicationCapabilityResolver = filePublicationCapabilityResolver;
         _compatibilitySourceCleanupCoordinator = compatibilitySourceCleanupCoordinator;
         _audiobookFileService = audiobookFileService;
+        _audiobookFileRepository = audiobookFileRepository
+            ?? throw new ArgumentNullException(nameof(audiobookFileRepository));
         _fileSystem = fileSystem;
         _semanticsResolver = semanticsResolver;
         _filesystemMutationCoordinator = filesystemMutationCoordinator ?? throw new ArgumentNullException(nameof(filesystemMutationCoordinator));
@@ -236,6 +240,9 @@ public partial class ManualImportController : ControllerBase
                     rootFolders = await _rootFolderService.GetAllAsync();
                     var appSettings = await _configService.GetApplicationSettingsAsync();
                     var planningBasePaths = new Dictionary<int, string>();
+                    var guardContext = new ManualImportGuardContext(
+                        _audiobookRepository, _audiobookFileRepository, _fileSystem,
+                        request.AllowMergeIntoExistingAudiobook);
                     var consumedRecoveryOperationIds = new HashSet<Guid>();
                     var planningDestinationResolutions =
                         new Dictionary<int, FileSystemSemanticsResolution>();
@@ -326,6 +333,7 @@ public partial class ManualImportController : ControllerBase
                                 appSettings,
                                 fileCount > 1,
                                 compatibilityBatchId,
+                                guardContext,
                                 operationToken);
                             _logger.LogDebug(
                                 "Import result {Index}: Success={Success}, Destination={Destination}, Error={Error}",

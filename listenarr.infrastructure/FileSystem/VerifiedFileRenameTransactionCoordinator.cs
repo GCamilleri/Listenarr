@@ -22,6 +22,8 @@ public sealed partial class VerifiedFileRenameTransactionCoordinator(
     internal Action? BeforeFallbackPublicationForTest { get; set; }
     internal Action? AfterFallbackPublicationForTest { get; set; }
     internal bool ForceCopyForHardlinkForTest { get; set; }
+    internal int? RetirementRenameErrorForTest { get; set; }
+    internal Func<string, bool> FuseProbe { get; init; } = LinuxFuseFileSystem.Contains;
     internal Action? AfterFallbackLinkCreatedForTest { get; set; }
 
     public async Task<VerifiedFileRenamePreparationResult> PrepareAsync(

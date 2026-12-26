@@ -23,7 +23,13 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE="mcr.microsoft.com/dotnet/sdk:10.0"
-SRC_VOLUME="listenarr-src"
+
+# The source volume is namespaced by checkout path. Git worktrees each get their
+# own, so two of them can run the suite concurrently without overwriting each
+# other's synced tree. The NuGet cache is content-addressed, so it stays shared.
+CHECKOUT_ID="$(printf '%s' "$REPO_ROOT" | shasum -a 256 2>/dev/null || printf '%s' "$REPO_ROOT" | sha256sum)"
+CHECKOUT_ID="${CHECKOUT_ID%% *}"
+SRC_VOLUME="listenarr-src-${CHECKOUT_ID:0:12}"
 NUGET_VOLUME="listenarr-nuget"
 
 if ! docker info >/dev/null 2>&1; then
@@ -40,20 +46,41 @@ exec docker run --rm -i \
   --tmpfs /tmp:exec,mode=1777,size=4g \
   -v "$REPO_ROOT":/mnt:ro \
   -v "$SRC_VOLUME":/src \
-  -v "$NUGET_VOLUME":/root/.nuget/packages \
+  -v "$NUGET_VOLUME":/nuget \
   -e DOTNET_CLI_TELEMETRY_OPTOUT=1 \
   -e DOTNET_NOLOGO=1 \
   -e ASPNETCORE_ENVIRONMENT=Test \
   -e Playwright__Enabled=false \
+  -e NUGET_PACKAGES=/nuget \
   -e LISTENARR_REQUIRED_NATIVE_TEST_CAPABILITIES=DirectorySymbolicLinks,FileSymbolicLinks \
   "$IMAGE" \
   sh -euc '
     # Sync every run so local edits are what actually gets tested. bin/obj stay
     # in the volume between runs so the build is incremental.
+    #
+    # Drop every source file first. tar only adds and overwrites, so without
+    # this a file deleted from the checkout lingers in the volume for ever and
+    # tests keep passing against a file that no longer exists. bin and obj are
+    # pruned so the incremental build survives; the empty directories left
+    # behind are harmless and tar refills them.
+    find /src -mindepth 1 \
+      \( -type d \( -name bin -o -name obj \) \) -prune -o \
+      -type f -print0 | xargs -0 --no-run-if-empty rm -f
+
     tar -C /mnt \
-      --exclude=node_modules --exclude=.git --exclude=bin \
+      --exclude=node_modules --exclude=.git --exclude=.claude --exclude=bin \
       --exclude=obj --exclude=dist \
       -cf - . | tar -C /src -xf -
     cd /src
-    exec dotnet test listenarr.slnx -c Release "$@"
+
+    # Restore and build as root, which owns the volumes.
+    dotnet build listenarr.slnx -c Release
+
+    # Then run the tests as an unprivileged user. Several tests assert on
+    # permission-denied behaviour and can only pass when the process is not
+    # root; running as root made them permanent, meaningless failures and made
+    # the local run diverge from CI, which runs unprivileged on ubuntu.
+    id -u tester >/dev/null 2>&1 || useradd -m tester
+    chown -R tester:tester /src /nuget
+    exec su tester -s /bin/sh -c "cd /src && exec dotnet test listenarr.slnx -c Release --no-build \"\$@\"" -- sh "$@"
   ' -- "$@"

@@ -132,6 +132,7 @@ public sealed partial class VerifiedFileRenameTransactionCoordinator
                 VerifiedFileRenameState.RolledBack,
             VerifiedFileRenameState.OwnerMetadataReconciled => next is
                 VerifiedFileRenameState.SourceQuarantined or
+                VerifiedFileRenameState.SourceDeleted or
                 VerifiedFileRenameState.CompletedSourceRetained,
             VerifiedFileRenameState.SourceQuarantined => next is
                 VerifiedFileRenameState.SourceDeleted or

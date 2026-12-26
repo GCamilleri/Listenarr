@@ -9,6 +9,12 @@ public static class FileMutationProtocol
     public const int OperationEvidence = 3;
     public const int Current = OperationEvidence;
 
+    /// <summary>
+    /// The identity that the fork's 1.4.x releases stored for organize moves on FUSE storage,
+    /// under protocol 3 as they numbered it. Path, length and hash are the evidence in those rows.
+    /// </summary>
+    public const string ForkContentProofIdentity = "content-proof";
+
     public static bool IsCurrent(int version) => version == Current;
 }
 

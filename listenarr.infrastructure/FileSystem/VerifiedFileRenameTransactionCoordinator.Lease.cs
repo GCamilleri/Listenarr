@@ -144,7 +144,7 @@ public sealed partial class VerifiedFileRenameTransactionCoordinator
         private sealed class SourceObservationChangedException : InvalidOperationException { }
     }
 
-    private sealed class ActiveVerifiedFileRenameLease(
+    private sealed partial class ActiveVerifiedFileRenameLease(
         VerifiedFileRenameTransactionCoordinator owner,
         VerifiedFileRenameJournal journal,
         PinnedDirectoryCreation.PinnedDirectoryAnchor sourceParent,
@@ -299,11 +299,16 @@ public sealed partial class VerifiedFileRenameTransactionCoordinator
                         return VerifiedFileRenameRetirementOutcome.SourceRetained;
                     }
 
-                    var quarantine = sourceEntry.TryMoveToNoReplace(
-                        sourceParent,
-                        retirementName);
+                    var quarantine = owner.RetirementRenameErrorForTest is { } testError
+                        ? new PinnedDirectoryCreation.PinnedRenameAttempt(false, testError)
+                        : sourceEntry.TryMoveToNoReplace(sourceParent, retirementName);
                     if (!quarantine.Published)
                     {
+                        if (CanDeleteWithoutQuarantine(quarantine.NativeErrorCode))
+                        {
+                            return await DeleteSourceInPlaceAsync(cancellationToken);
+                        }
+
                         await owner.MarkSourceRetainedAsync(
                             journal.OperationId,
                             "Owner metadata was committed, but the source could not enter the operation-owned retirement namespace without replacement. The old source was retained.",
@@ -405,24 +410,6 @@ public sealed partial class VerifiedFileRenameTransactionCoordinator
                 };
             }
         }
-
-        private async Task<bool> TargetStillMatchesAsync(
-            CancellationToken cancellationToken) =>
-            targetEntry.ProbeVisiblePathMatch()
-                == RegistrationPublicationMatchOutcome.Match
-            && await targetEntry.MatchesAsync(
-                sourceProof.Length,
-                sourceProof.Sha256,
-                cancellationToken);
-
-        private async Task<bool> SourceStillMatchesAsync(
-            CancellationToken cancellationToken) =>
-            sourceEntry.ProbeVisiblePathMatch()
-                == RegistrationPublicationMatchOutcome.Match
-            && await sourceEntry.MatchesAsync(
-                sourceProof.Length,
-                sourceProof.Sha256,
-                cancellationToken);
 
         private async Task<VerifiedFileRenameRetirementOutcome> RestoreQuarantinedSourceAsync(
             string originalSourceName,

@@ -46,7 +46,9 @@ internal static class HardlinkIdentityCapability
     internal static bool SupportsFileSystemType(uint type) =>
         // CIFS can allocate distinct client inode numbers for two names of one
         // server object. Neither SMB version nor serverino proves link equality.
-        type is not (0xff534d42 or 0xfe534d42);
+        // FUSE assigns each name its own node, so a link there never matches its source.
+        type is not (0xff534d42 or 0xfe534d42)
+            && !LinuxFuseFileSystem.IsFuseType(type);
 
     [DllImport("libc", EntryPoint = "fstatfs", SetLastError = true)]
     private static extern int FStatFs(int descriptor, IntPtr buffer);

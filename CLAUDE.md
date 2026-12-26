@@ -41,9 +41,11 @@ scripts/test-backend-docker.sh --filter FullyQualifiedName~RootFolderRelocation
 REBUILD=1 scripts/test-backend-docker.sh    # discard cached build output
 ```
 
-Needs Docker running. First run takes a few minutes to restore and build; after that the suite is about 40 seconds.
+Needs Docker running. First run takes a few minutes to restore and build; after that the suite is about 50 seconds.
 
-Current baseline: 3116 passed, 2 failed, 130 skipped. The two failures are artifacts of the container running as root (`MoveSourceManifestServiceTests.BuildAsync_CompanionAuthorizationRootTemporarilyUnavailable_DoesNotSilentlyOmitCompanion` and `FileSystemSafetyDeletionTests.TryDeleteFile_InaccessibleParent_IsNotTreatedAsMissing`, both asserting on permission-denied paths that cannot occur as root). Anything beyond those two is yours.
+Current baseline: **3186 passed, 0 failed, 130 skipped**. Any failure is yours.
+
+The container builds as root but runs `dotnet test` as an unprivileged user, because several tests assert on permission-denied behaviour and root bypasses the mode bits. Running them as root used to produce two permanent failures that everyone had to remember to ignore. It also means the local run now matches CI, which is unprivileged on ubuntu. The source volume is namespaced by checkout path so worktrees can run the suite concurrently.
 
 Two reasons the native run fails, both worth knowing before you touch this code:
 
@@ -68,6 +70,8 @@ Pre-push (`.husky/pre-push`):
 - `cd fe && vitest run`
 
 The formatter rejects alignment padding. Write `["ca"] = ("www.audible.ca", "www.amazon.ca")`, never spaces added to line values into columns. `dotnet format` fixes it.
+
+**Restore before you format.** `dotnet format listenarr.slnx --no-restore` against a tree that has not been restored compiles against missing assemblies, so the "remove unnecessary usings" fixer cannot resolve types and strips real `using` directives across the whole repository. It did exactly that once here: 482 files changed, `tests/GlobalUsings.cs` lost 62 lines, and the only signal was a wall of `Unable to fix CS1503`. Run `dotnet restore listenarr.slnx` first, or drop `--no-restore`. With a restored tree it is well behaved and `--verify-no-changes` exits 0. If in doubt, check `git diff --stat` before you stage: the fixer touching files you never opened means it misfired, so revert rather than commit.
 
 ## Branching
 

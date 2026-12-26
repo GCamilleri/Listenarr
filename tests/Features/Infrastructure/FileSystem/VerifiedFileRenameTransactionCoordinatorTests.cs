@@ -640,7 +640,85 @@ public sealed class VerifiedFileRenameTransactionCoordinatorTests : BaseTests
         await preparation.Lease.DisposeAsync();
     }
 
-    private VerifiedFileRenameTransactionCoordinator CreateCoordinator()
+    [Theory]
+    [InlineData(true, 22, null, VerifiedFileRenameState.Completed)]
+    // Storage that is not FUSE keeps the quarantine rule, and so does any other error.
+    [InlineData(false, 22, null, VerifiedFileRenameState.CompletedSourceRetained)]
+    [InlineData(true, 17, null, VerifiedFileRenameState.CompletedSourceRetained)]
+    [InlineData(true, 22, "source", VerifiedFileRenameState.CompletedSourceRetained)]
+    [InlineData(true, 22, "target", VerifiedFileRenameState.NeedsAttention)]
+    public async Task CompleteSourceRetirementAsync_QuarantineRenameUnsupported_DeletesInPlaceOnlyOnFuse(
+        bool isFuse,
+        int renameError,
+        string? editedBeforeDelete,
+        VerifiedFileRenameState expected)
+    {
+        var scenario = await CreateScenarioAsync();
+        var coordinator = CreateCoordinator(_ => isFuse);
+        coordinator.RetirementRenameErrorForTest = renameError;
+        if (editedBeforeDelete != null)
+        {
+            coordinator.BeforeRetirementDeleteForTest = () =>
+            {
+                try
+                {
+                    File.AppendAllText(
+                        editedBeforeDelete == "source" ? scenario.Source : scenario.Destination,
+                        "edited");
+                }
+                catch (IOException) when (OperatingSystem.IsWindows())
+                {
+                    // Windows refuses the edit, because the file is held open.
+                }
+            };
+        }
+        var preparation = await coordinator.PrepareAsync(scenario.Source, scenario.Destination,
+            scenario.OperationId, scenario.BatchId, scenario.Manifest, scenario.Audiobook.Id,
+            scenario.AudiobookFile.Id, scenario.SourceProof);
+        Assert.True(preparation.Success, preparation.Error);
+        await SetJournalStateAsync(
+            scenario.OperationId,
+            VerifiedFileRenameState.OwnerMetadataReconciled);
+
+        await preparation.Lease!.CompleteSourceRetirementAsync();
+        await preparation.Lease.DisposeAsync();
+
+        if (editedBeforeDelete != null && OperatingSystem.IsWindows())
+        {
+            expected = VerifiedFileRenameState.Completed;
+        }
+        Assert.Equal(expected, (await GetJournalAsync(scenario.OperationId)).State);
+        Assert.Equal(expected != VerifiedFileRenameState.Completed, File.Exists(scenario.Source));
+        Assert.True(File.Exists(scenario.Destination));
+    }
+
+    [FuseMountFact]
+    public async Task NativeFuseMount_OrganizeLeavesOnlyTheNewFile()
+    {
+        var mount = Environment.GetEnvironmentVariable(FuseMountFactAttribute.PathVariable)!;
+        var scenario = await CreateScenarioAsync(
+            Directory.CreateDirectory(Path.Join(mount, $"listenarr-{Guid.NewGuid():N}")).FullName);
+        var preparation = await CreateCoordinator().PrepareAsync(scenario.Source, scenario.Destination,
+            scenario.OperationId, scenario.BatchId, scenario.Manifest, scenario.Audiobook.Id,
+            scenario.AudiobookFile.Id, scenario.SourceProof);
+        Assert.True(preparation.Success, preparation.Error);
+        await SetJournalStateAsync(
+            scenario.OperationId,
+            VerifiedFileRenameState.OwnerMetadataReconciled);
+
+        Assert.Equal(
+            VerifiedFileRenameRetirementOutcome.Completed,
+            await preparation.Lease!.CompleteSourceRetirementAsync());
+        await preparation.Lease.DisposeAsync();
+
+        Assert.Equal(
+            [scenario.Destination],
+            Directory.GetFiles(scenario.Root.Path, "*", SearchOption.AllDirectories));
+        Directory.Delete(scenario.Root.Path, recursive: true);
+    }
+
+    private VerifiedFileRenameTransactionCoordinator CreateCoordinator(
+        Func<string, bool>? fuseProbe = null)
     {
         var health = new Mock<IRootFolderStorageHealthResolver>(MockBehavior.Strict);
         health.Setup(resolver => resolver.ResolveAsync(
@@ -662,7 +740,10 @@ public sealed class VerifiedFileRenameTransactionCoordinatorTests : BaseTests
             _rootFolderRepository,
             health.Object,
             TimeProvider.System,
-            NullLogger<VerifiedFileRenameTransactionCoordinator>.Instance);
+            NullLogger<VerifiedFileRenameTransactionCoordinator>.Instance)
+        {
+            FuseProbe = fuseProbe ?? LinuxFuseFileSystem.Contains
+        };
     }
 
     [DirectoryLinkFact]
@@ -722,7 +803,12 @@ public sealed class VerifiedFileRenameTransactionCoordinatorTests : BaseTests
     {
         var rootPath = configuredRootPath
             ?? FileService.GetTempDirectory("verified-organize-coordinator");
-        var root = await AddAuthorizedRootAsync(rootPath);
+        // Production registers a FUSE folder without a physical identity, which the shared
+        // helper refuses to do, so such a root is authorized elsewhere and then moved.
+        var root = await AddAuthorizedRootAsync(LinuxFuseFileSystem.Contains(rootPath)
+            ? FileService.GetTempDirectory("verified-organize-root")
+            : rootPath);
+        root.Path = rootPath;
         root.StorageContractRevision = 11;
         await _rootFolderRepository.UpdateAsync(root);
 
@@ -813,4 +899,21 @@ public sealed class VerifiedFileRenameTransactionCoordinatorTests : BaseTests
 
     [DllImport("libc", EntryPoint = "geteuid")]
     private static extern uint GetEffectiveUserId();
+
+    /// <summary>
+    /// Runs only where LISTENARR_TEST_FUSE_PATH names a writable directory on a FUSE mount.
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Method)]
+    private sealed class FuseMountFactAttribute : FactAttribute
+    {
+        internal const string PathVariable = "LISTENARR_TEST_FUSE_PATH";
+
+        public FuseMountFactAttribute()
+        {
+            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(PathVariable)))
+            {
+                Skip = $"Set {PathVariable} to a writable directory on a FUSE mount to run this test.";
+            }
+        }
+    }
 }

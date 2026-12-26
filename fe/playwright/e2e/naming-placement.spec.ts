@@ -500,11 +500,6 @@ test.describe('Audiobook naming and placement lifecycle', () => {
     const organized = `${sourceRoot}/${author}/${title}/${subtitle}`
     await page.goto(`/audiobooks/${id}`)
     await page.getByRole('button', { name: 'Organize Files', exact: true }).click()
-    // The folder was chosen when the book was added, so only the file name changes.
-    await expect(page.locator('.rename-path-value--new')).toHaveText([`${title} - ${subtitle}.m4b`])
-    await seedLegacyBasePath(id, custom)
-    await page.reload()
-    await page.getByRole('button', { name: 'Organize Files', exact: true }).click()
     await expect(page.locator('.rename-path-value--new')).toHaveText([
       organized,
       `${title} - ${subtitle}.m4b`,
@@ -755,7 +750,6 @@ test.describe('Audiobook naming and placement lifecycle', () => {
     const legacy = `${logical}/Chapters/MP3`
     const id = await addBook(listenarr, title, legacy)
     const imported = await importAndRetry(listenarr, id, legacy, `${title}.m4b`)
-    await seedLegacyBasePath(id, legacy)
     await naming(listenarr, 'Chapters/MP3/{Title}')
     await page.goto(`/audiobooks/${id}`)
     await page.getByRole('button', { name: 'Organize Files', exact: true }).click()
@@ -972,7 +966,9 @@ test.describe('Audiobook naming and placement lifecycle', () => {
     await createRoot(listenarr, 'Placement Source', sourceRoot)
     await createRoot(listenarr, 'Placement Target', targetRoot)
     await naming(listenarr, 'Chapters/{Title}')
-    const first = await addBook(listenarr, 'Flat One', sourceRoot)
+    // Adding a book never stores a root folder as its own folder, but older databases hold such books.
+    const first = await addBook(listenarr, 'Flat One', `${sourceRoot}/Flat One`)
+    await seedLegacyBasePath(first, sourceRoot)
     const one = await importAndRetry(listenarr, first, sourceRoot, 'Chapters/Flat One.m4b')
     // Different logical placements can share a physical directory. The add API
     // deliberately rejects identical logical destinations for new records.

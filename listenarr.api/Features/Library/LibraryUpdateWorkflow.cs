@@ -102,18 +102,26 @@ namespace Listenarr.Api.Features.Library
                         "Deprecated PUT /library/{AudiobookId} BasePath update received. Route destination changes through the move endpoint with moveFiles=false.",
                         id);
 
-                    var rebaseRejection = await ValidateBasePathRewriteAsync(
-                        id,
-                        request.BasePath,
-                        existingAudiobook.BasePath,
-                        cancellationToken);
-                    if (rebaseRejection != null)
-                    {
-                        return rebaseRejection;
-                    }
-
                     try
                     {
+                        // While a move is running, where the files are now says nothing about
+                        // the request, so report the move instead of missing files.
+                        using (var scope = _scopeFactory.CreateScope())
+                        {
+                            await scope.ServiceProvider.GetRequiredService<IMoveQueueService>()
+                                .EnsureFilesystemMutationAllowedAsync(id, cancellationToken);
+                        }
+
+                        var rebaseRejection = await ValidateBasePathRewriteAsync(
+                            id,
+                            request.BasePath,
+                            existingAudiobook.BasePath,
+                            cancellationToken);
+                        if (rebaseRejection != null)
+                        {
+                            return rebaseRejection;
+                        }
+
                         await _destinationRewriteService.RewriteDestinationAsync(
                             id,
                             request.BasePath,

@@ -235,7 +235,6 @@ export async function releasePublishedPlacementMove(jobId: string) {
 }
 
 /** Construct legacy-only placement states that the current add API refuses.
- * A folder stored before pinning existed is not pinned, so Organize may move it.
  * Only the isolated E2E database is edited, with the application stopped.
  */
 export async function seedLegacyBasePath(id: number, basePath: string | null) {
@@ -255,9 +254,7 @@ export async function seedLegacyBasePath(id: number, basePath: string | null) {
   try {
     const db = new DatabaseSync(join(configDirectory, 'database', 'listenarr.db'))
     try {
-      const result = db
-        .prepare('UPDATE Audiobooks SET BasePath = ?, BasePathIsUserPinned = 0 WHERE Id = ?')
-        .run(basePath, id)
+      const result = db.prepare('UPDATE Audiobooks SET BasePath = ? WHERE Id = ?').run(basePath, id)
       if (result.changes !== 1) throw new Error('Legacy fixture audiobook was not found.')
     } finally {
       db.close()

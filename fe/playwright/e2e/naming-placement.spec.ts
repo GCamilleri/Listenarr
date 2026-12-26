@@ -500,6 +500,11 @@ test.describe('Audiobook naming and placement lifecycle', () => {
     const organized = `${sourceRoot}/${author}/${title}/${subtitle}`
     await page.goto(`/audiobooks/${id}`)
     await page.getByRole('button', { name: 'Organize Files', exact: true }).click()
+    // The folder was chosen when the book was added, so only the file name changes.
+    await expect(page.locator('.rename-path-value--new')).toHaveText([`${title} - ${subtitle}.m4b`])
+    await seedLegacyBasePath(id, custom)
+    await page.reload()
+    await page.getByRole('button', { name: 'Organize Files', exact: true }).click()
     await expect(page.locator('.rename-path-value--new')).toHaveText([
       organized,
       `${title} - ${subtitle}.m4b`,
@@ -750,6 +755,7 @@ test.describe('Audiobook naming and placement lifecycle', () => {
     const legacy = `${logical}/Chapters/MP3`
     const id = await addBook(listenarr, title, legacy)
     const imported = await importAndRetry(listenarr, id, legacy, `${title}.m4b`)
+    await seedLegacyBasePath(id, legacy)
     await naming(listenarr, 'Chapters/MP3/{Title}')
     await page.goto(`/audiobooks/${id}`)
     await page.getByRole('button', { name: 'Organize Files', exact: true }).click()

@@ -212,10 +212,17 @@ public sealed class OrganizeCompanionFilesTests : BackendIntegrationTests
         }
     }
 
-    /// <summary>Previews the organize of one book, checks it changes folder, and executes it as previewed.</summary>
+    /// <summary>
+    /// Previews the organize of one book, checks it changes folder, and executes it as previewed.
+    /// These books are added to a chosen folder, which pins it, so the move has to be asked for.
+    /// </summary>
     private async Task<JsonNode> OrganizeAsync(int audiobookId)
     {
-        var preview = await Host.SendJsonAsync(HttpMethod.Post, $"/api/v1/library/{audiobookId}/rename/preview");
+        var pinned = await Host.SendJsonAsync(HttpMethod.Post, $"/api/v1/library/{audiobookId}/rename/preview");
+        Assert.False((bool)pinned["folderChanged"]!, pinned.ToJsonString());
+        var preview = await Host.SendJsonAsync(
+            HttpMethod.Post,
+            $"/api/v1/library/{audiobookId}/rename/preview?includePinned=true");
         Assert.True((bool)preview["folderChanged"]!, preview.ToJsonString());
         return await Host.SendJsonAsync(HttpMethod.Post, $"/api/v1/library/{audiobookId}/rename", preview);
     }

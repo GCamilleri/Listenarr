@@ -970,15 +970,11 @@ test.describe('Audiobook naming and placement lifecycle', () => {
     const first = await addBook(listenarr, 'Flat One', `${sourceRoot}/Flat One`)
     await seedLegacyBasePath(first, sourceRoot)
     const one = await importAndRetry(listenarr, first, sourceRoot, 'Chapters/Flat One.m4b')
-    // Different logical placements can share a physical directory. The add API
-    // deliberately rejects identical logical destinations for new records.
-    await naming(listenarr, '{Title}')
-    const secondBase = `${sourceRoot}/Chapters`
-    const second = await addBook(listenarr, 'Flat Two', secondBase)
-    const two = await importAndRetry(listenarr, second, secondBase, 'Flat Two.m4b')
     // Legacy databases can contain identical BasePaths even though the add
     // API no longer allows creating them.
+    const second = await addBook(listenarr, 'Flat Two', `${sourceRoot}/Flat Two`)
     await seedLegacyBasePath(second, sourceRoot)
+    const two = await importAndRetry(listenarr, second, sourceRoot, 'Chapters/Flat Two.m4b')
     await assertPlacement(listenarr, second, sourceRoot, 'Chapters/Flat Two.m4b', two.hash)
     const sentinel = `${sourceRoot}/Chapters/owner-notes.txt`
     await writeFile(hostPath(sentinel), 'unrelated owner content')

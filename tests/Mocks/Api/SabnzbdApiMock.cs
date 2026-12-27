@@ -13,6 +13,7 @@ namespace Listenarr.Tests.Mocks.Api
         public string contentPath = FileUtils.GetAbsolutePath("completed", "Book.m4b");
         public System.Net.HttpStatusCode HistoryStatusCode { get; set; } = System.Net.HttpStatusCode.OK;
         public string? HistoryResponseOverride { get; set; }
+        public Func<System.Collections.Specialized.NameValueCollection, string?>? HistoryQueryResponder { get; set; }
         public List<Uri> RemovalRequests { get; } = [];
 
         public SabnzbdApiMock()
@@ -25,6 +26,12 @@ namespace Listenarr.Tests.Mocks.Api
             if (HistoryStatusCode != System.Net.HttpStatusCode.OK)
             {
                 return new HttpResponseMessage(HistoryStatusCode);
+            }
+
+            var queryResponse = HistoryQueryResponder?.Invoke(HttpUtility.ParseQueryString(request.RequestUri!.Query));
+            if (queryResponse != null)
+            {
+                return MockUtils.GetCannedResponse(queryResponse);
             }
 
             if (HistoryResponseOverride != null)

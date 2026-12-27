@@ -30,8 +30,10 @@ namespace Listenarr.Infrastructure.SystemDiagnostics.Diagnostics
         private readonly IApplicationVersionService _applicationVersionService;
         private readonly IRootFolderService _rootFolderService;
         private readonly IDiskSpaceProbe _diskSpaceProbe;
-        private readonly DateTime _startTime;
         private static readonly Process _currentProcess = Process.GetCurrentProcess();
+
+        // The service is created per request, so uptime is measured from the process start instead.
+        private static readonly DateTime _startTime = _currentProcess.StartTime.ToUniversalTime();
 
         public SystemService(
             IConfigurationService configurationService,
@@ -47,7 +49,6 @@ namespace Listenarr.Infrastructure.SystemDiagnostics.Diagnostics
             _applicationVersionService = applicationVersionService;
             _rootFolderService = rootFolderService;
             _diskSpaceProbe = diskSpaceProbe;
-            _startTime = DateTime.UtcNow;
         }
 
         public StartupConfig GetStartupConfig()

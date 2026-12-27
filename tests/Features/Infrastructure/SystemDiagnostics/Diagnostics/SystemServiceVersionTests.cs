@@ -52,6 +52,22 @@ namespace Listenarr.Tests.Features.Infrastructure.SystemDiagnostics.Diagnostics
             Assert.NotEqual("1.0.0.0", serviceHealth.Version);
         }
 
+        [Fact]
+        [Trait("Method", "GetSystemInfo")]
+        [Trait("Scenario", "StartTimeIsTheProcessStart")]
+        public void GetSystemInfo_NewServiceInstances_ReportTheProcessStartTime()
+        {
+            using var process = System.Diagnostics.Process.GetCurrentProcess();
+            var processStart = process.StartTime.ToUniversalTime();
+
+            var first = CreateSystemService().GetSystemInfo();
+            var second = CreateSystemService().GetSystemInfo();
+
+            Assert.Equal(first.StartTime, second.StartTime);
+            Assert.Equal(DateTimeKind.Utc, first.StartTime.Kind);
+            Assert.InRange(first.StartTime, processStart.AddSeconds(-1), processStart.AddSeconds(1));
+        }
+
         private static SystemService CreateSystemService()
         {
             var configurationService = new Mock<IConfigurationService>();

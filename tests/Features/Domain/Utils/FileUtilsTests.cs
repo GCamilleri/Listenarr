@@ -1250,5 +1250,16 @@ namespace Listenarr.Tests.Features.Domain.Utils
                 try { Directory.Delete(root, true); } catch (IOException ex) { System.Diagnostics.Debug.WriteLine(ex.Message); } catch (UnauthorizedAccessException ex) { System.Diagnostics.Debug.WriteLine(ex.Message); }
             }
         }
+
+        [Theory]
+        [InlineData("Book.mka", true)]
+        [InlineData("Book.MKA", true)]
+        [InlineData("Book.m4b", true)]
+        [InlineData("Book.mkv", false)]
+        [InlineData("Book.nfo", false)]
+        public void IsAudioFile_AcceptsMatroskaAudioButNotVideo(string path, bool expected)
+        {
+            Assert.Equal(expected, FileUtils.IsAudioFile(path));
+        }
     }
 }

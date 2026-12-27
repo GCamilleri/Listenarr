@@ -216,6 +216,11 @@ namespace Listenarr.Application.Metadata.Audible
             return await _authorCatalogWorkflow.SearchByAuthorAsync(author, page, limit, region, language);
         }
 
+        public virtual async Task<AudibleSearchResponse?> GetAuthorCatalogAsync(string author, string region = "us", string? language = null)
+        {
+            return await _authorCatalogWorkflow.GetAuthorCatalogAsync(author, region, language);
+        }
+
         public virtual async Task<AudibleSearchResponse?> GetBooksByAuthorAsync(string author, string authorAsin, int page = 1, int limit = 50, string region = "us", string? language = null)
         {
             return await _authorCatalogWorkflow.GetBooksByAuthorAsync(author, authorAsin, page, limit, region, language);
@@ -289,7 +294,8 @@ namespace Listenarr.Application.Metadata.Audible
             return new AudibleSearchResponse
             {
                 Results = response.Results,
-                TotalResults = response.TotalResults
+                TotalResults = response.TotalResults,
+                ProviderUnavailable = response.ProviderUnavailable
             };
         }
 

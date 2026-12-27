@@ -16,7 +16,6 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Listenarr.Api.Features.Search
@@ -77,36 +76,6 @@ namespace Listenarr.Api.Features.Search
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<SearchByTitleWorkflow>.Instance,
                 configurationService);
             _downloadReferenceService = downloadReferenceService;
-        }
-
-        /// <summary>
-        /// Perform a combined metadata and indexer search using a structured request body.
-        /// Supports simple (metadata-only) and advanced (indexer) search modes.
-        /// </summary>
-        /// <param name="reqJson">Search request JSON with query, mode, region, and optional filters.</param>
-        /// <param name="simplified">When true (default), return simplified metadata for the "Add New" workflow.</param>
-        [HttpPost]
-        public async Task<ActionResult<object>> Search([FromBody] JsonElement reqJson, [FromQuery] bool? simplified = null)
-        {
-            try
-            {
-                var result = await _structuredSearchWorkflow.ExecuteAsync(reqJson, simplified, HttpContext);
-                return result.Succeeded ? Ok(result.Payload) : BadRequest(result.Payload);
-            }
-            catch (MetadataSearchUnavailableException ex)
-            {
-                // Never answer a provider outage with 200 and an empty array: the caller would
-                // record the row as searched and never come back to it.
-                if (ex.RetryAfter.HasValue)
-                {
-                    Response.Headers.RetryAfter = ((int)Math.Ceiling(ex.RetryAfter.Value.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
-                }
-
-                _logger.LogWarning(ex, "Metadata search could not be completed (rateLimited={RateLimited})", ex.RateLimited);
-                return StatusCode(
-                    ex.RateLimited ? StatusCodes.Status429TooManyRequests : StatusCodes.Status503ServiceUnavailable,
-                    new { error = ex.Message, rateLimited = ex.RateLimited });
-            }
         }
 
         /// <summary>
@@ -367,6 +336,11 @@ namespace Listenarr.Api.Features.Search
         /// Search the Audible catalog for audiobooks.
         /// </summary>
         [HttpGet("audible")]
+        [ProducesResponseType(typeof(AudibleSearchResponse), StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status400BadRequest)]
+        [ProducesResponseType(StatusCodes.Status404NotFound)]
+        [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
+        [ProducesResponseType(StatusCodes.Status500InternalServerError)]
         public async Task<ActionResult<AudibleSearchResponse>> SearchAudible(
             [FromQuery] string query,
             [FromQuery] string region = "us",
@@ -383,6 +357,17 @@ namespace Listenarr.Api.Features.Search
                 if (result == null)
                 {
                     return NotFound("No results found");
+                }
+
+                // Audible did not answer. Returning the empty result would be a 200 that
+                // says "this book is not in the catalogue", which is a different claim and
+                // one a caller acts on differently. 503 says try again instead.
+                if (result.ProviderUnavailable)
+                {
+                    _logger.LogWarning(
+                        "Audible did not answer for query: {Query}; reporting unavailable rather than zero matches",
+                        LogRedaction.SanitizeText(query));
+                    return StatusCode(StatusCodes.Status503ServiceUnavailable, "The Audible catalog did not respond. This is not a confirmed zero-match; retry shortly.");
                 }
 
                 return Ok(result);

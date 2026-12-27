@@ -8,6 +8,7 @@
  * (at your option) any later version.
  */
 using Listenarr.Domain.Common;
+using Listenarr.Application.Common.Exceptions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -34,9 +35,27 @@ namespace Listenarr.Infrastructure.Library.Scanning
                     "Processing scan job {JobId} for audiobook {AudiobookId}",
                     job.Id,
                     job.AudiobookId);
-                await _moveQueueService.EnsureFilesystemMutationAllowedAsync(
-                    job.AudiobookId,
-                    stoppingToken);
+                try
+                {
+                    await _moveQueueService.EnsureFilesystemMutationAllowedAsync(
+                        job.AudiobookId, stoppingToken);
+                }
+                catch (ApplicationConflictException exception) when (
+                    (exception.Code is "move_already_active" or "root_folder_relocation_active")
+                    && job.MoveScanHandoffId is Guid handoffId
+                    && _moveScanHandoffStore != null)
+                {
+                    await CommitTerminalDecisionAsync(job, async commitToken =>
+                    {
+                        var deferred = await _moveScanHandoffStore.DeferActiveScanAsync(
+                            handoffId, job.Id,
+                            job.MoveScanAttemptGeneration, _timeProvider.GetUtcNow(), commitToken);
+                        return new ScanTerminalDecision(
+                            deferred ? "Deferred" : "Superseded",
+                            null, MoveOwned: true);
+                    }, stoppingToken);
+                    return;
+                }
                 await BroadcastProcessingAsync(job);
                 try
                 {
@@ -265,7 +284,6 @@ namespace Listenarr.Infrastructure.Library.Scanning
             }
 
             var identity = authorization.Identity!.Value;
-            var physicalIdentity = authorization.PhysicalIdentity!.Value;
             if (job.PathIdentity.HasValue)
             {
                 try
@@ -293,17 +311,8 @@ namespace Listenarr.Infrastructure.Library.Scanning
                 }
             }
 
-            if (job.PhysicalIdentity.HasValue
-                && job.PhysicalIdentity.Value != physicalIdentity)
-            {
-                return await RejectScanAsync(
-                    historyRepository,
-                    job,
-                    audiobook,
-                    "The physical scan-root generation changed after the job was queued.",
-                    cancellationToken);
-            }
-
+            // Physical generation is reacquired for this live scan only.
+            // Queued physical observations are legacy diagnostics, not authority.
             if (!Directory.Exists(scanRoot))
             {
                 var error = usedBasePath
@@ -328,8 +337,10 @@ namespace Listenarr.Infrastructure.Library.Scanning
                 && (string.IsNullOrWhiteSpace(audiobook.BasePath)
                     || !FileSystemPathIdentity.AreEquivalent(
                         audiobook.BasePath,
-                        scanRoot,
-                        identity.Semantics)))
+                        job.ExpectedMoveBasePath ?? scanRoot,
+                        identity.Semantics)
+                    || !FileSystemPathIdentity.IsSameOrInside(
+                        scanRoot, audiobook.BasePath, identity.Semantics)))
             {
                 await RecordMoveScanSupersededAsync(
                     job,
@@ -345,7 +356,6 @@ namespace Listenarr.Infrastructure.Library.Scanning
                     audiobook.Id,
                     scanRoot,
                     identity,
-                    physicalIdentity,
                     MoveOwned: moveOwned,
                     AllowReconciliation: true,
                     IsAuthoritativeScope: job.AuthorizationMode switch
@@ -372,20 +382,17 @@ namespace Listenarr.Infrastructure.Library.Scanning
                 ScanAuthorizationMode.ResolveCurrentAudiobookPath
                     when moveOwned
                         || !string.IsNullOrWhiteSpace(job.Path)
-                        || job.PathIdentity.HasValue
-                        || job.PhysicalIdentity.HasValue =>
+                        || job.PathIdentity.HasValue =>
                     "The current-path scan contains incompatible queued path authority.",
                 ScanAuthorizationMode.PreauthorizedPath
                     when moveOwned
                         || string.IsNullOrWhiteSpace(job.Path)
-                        || !job.PathIdentity.HasValue
-                        || !job.PhysicalIdentity.HasValue =>
+                        || !job.PathIdentity.HasValue =>
                     "The preauthorized scan has incomplete or incompatible queued path authority.",
                 ScanAuthorizationMode.MoveHandoff
                     when !moveOwned
                         || string.IsNullOrWhiteSpace(job.Path)
-                        || !job.PathIdentity.HasValue
-                        || !job.PhysicalIdentity.HasValue =>
+                        || !job.PathIdentity.HasValue =>
                     "The move scan handoff has incomplete or incompatible target filesystem authority.",
                 ScanAuthorizationMode.ResolveCurrentAudiobookPath
                     or ScanAuthorizationMode.PreauthorizedPath

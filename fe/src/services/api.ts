@@ -47,6 +47,8 @@ import type {
   AuthorCatalogResponse,
   AuthorLookupResponse,
   AuthorMonitoringStatusResponse,
+  MonitoredAuthor,
+  MonitoredSeries,
   MonitorAuthorResponse,
   MonitorSeriesResponse,
   SeriesMonitoringStatusResponse,
@@ -54,7 +56,6 @@ import type {
   SeriesLookupResponse,
   ManualImportPreviewResponse,
   ManualImportRequest,
-  AddToLibraryOptions,
   ManualImportResult,
   RootFolder,
   QualityScore,
@@ -71,6 +72,7 @@ import { sessionTokenManager } from '@/utils/sessionToken'
 import { logger } from '@/utils/logger'
 import { getRegionFromLanguage } from '@/utils/languageMapping'
 import { errorTracking } from '@/services/errorTracking'
+import { diagnosticRoute, diagnosticMethod, diagnosticFailure } from './diagnosticContext'
 import { normalizeQueueSnapshot } from '@/utils/queueSnapshot'
 import {
   applyApiVersionFromStartupConfig,
@@ -82,14 +84,39 @@ import {
 
 const getApiImageOrigin = (): string => (import.meta.env.DEV ? '' : API_ORIGIN)
 const getApiImagesBaseUrl = (): string => `${getApiImageOrigin()}${API_BASE_PATH}/images`
-const buildApiImageUrl = (identifier: string, sourceUrl?: string): string => {
+const buildApiImageUrl = (
+  identifier: string,
+  sourceUrl?: string,
+  cacheVersion?: string,
+): string => {
   let url = `${getApiImagesBaseUrl()}/${encodeURIComponent(identifier)}`
-  if (sourceUrl) {
-    const params = new URLSearchParams()
-    params.append('url', sourceUrl)
-    url += `?${params.toString()}`
-  }
+  const params = new URLSearchParams()
+  if (sourceUrl) params.append('url', sourceUrl)
+  if (cacheVersion) params.append('v', cacheVersion)
+  if ([...params].length > 0) url += `?${params.toString()}`
   return url
+}
+
+// Convert a stored image-cache path into the images API endpoint while keeping
+// the file's cache-version token (?v=) intact.
+const buildApiImageUrlFromCachePath = (
+  imageUrl: string,
+  bucket: 'library' | 'authors',
+): string | null => {
+  const queryIndex = imageUrl.indexOf('?')
+  const pathPart = queryIndex >= 0 ? imageUrl.slice(0, queryIndex) : imageUrl
+  const queryPart = queryIndex >= 0 ? imageUrl.slice(queryIndex + 1) : ''
+  const marker = `/config/cache/images/${bucket}/`
+  const markerIndex = pathPart.indexOf(marker)
+  if (markerIndex < 0) return null
+
+  const filename = pathPart.slice(markerIndex + marker.length)
+  if (!filename) return null
+  const identifier = filename.replace(/\.[^.]+$/, '')
+  if (!identifier) return null
+
+  const cacheVersion = new URLSearchParams(queryPart).get('v') || undefined
+  return buildApiImageUrl(identifier, undefined, cacheVersion)
 }
 const ABSOLUTE_URL_REGEX = /^https?:\/\//i
 
@@ -103,6 +130,29 @@ const buildApiRequestUrl = (endpoint: string): string => {
 
 type ErrorWithStatus = Error & { status?: number; body?: string; retryAfter?: number }
 
+// Only fixed, endpoint-specific application messages may become Error.message.
+function apiResponseError(endpoint: string, status: number, body: string): ErrorWithStatus {
+  let message = `API error: ${status}`
+  if (endpoint === '/download/send') {
+    try {
+      const detail: unknown = JSON.parse(body)?.message
+      if (status === 409 && detail === 'The download client already holds this release.') {
+        message = 'The download client already holds this release.'
+      } else if (status === 409 && detail === 'A download for this audiobook is already active') {
+        message = 'A download for this audiobook is already active'
+      } else if (
+        (status === 400 || status === 410) &&
+        detail === 'Unable to use download reference'
+      ) {
+        message = 'The download reference is invalid or expired. Run the search again.'
+      }
+    } catch {
+      // Unexpected response formats retain the generic status message.
+    }
+  }
+  return Object.assign(new Error(message), { status, body })
+}
+
 class ApiService {
   private antiforgeryToken: string | null = null
   private antiforgeryTokenSession: string | null = null
@@ -111,6 +161,39 @@ class ApiService {
 
   private buildAuthHeaders(): Record<string, string> {
     return {}
+  }
+
+  private async fetchWithDiagnostics(
+    endpoint: string,
+    url: string,
+    config: RequestInit,
+    attempt = 0,
+  ): Promise<Response> {
+    const method = diagnosticMethod((config.method || 'GET').toUpperCase())
+    const route = diagnosticRoute(endpoint)
+    const started = performance.now()
+    try {
+      const response = await fetch(url, config)
+      const details = {
+        method,
+        route,
+        status: response.status,
+        attempt,
+        durationMs: Math.round(performance.now() - started),
+      }
+      if (!response.ok) logger.warn('[ApiService] HTTP request failed', details)
+      else logger.debug('[ApiService] HTTP request completed', details)
+      return response
+    } catch (error) {
+      logger.warn('[ApiService] HTTP transport failed', {
+        method,
+        route,
+        attempt,
+        durationMs: Math.round(performance.now() - started),
+        ...diagnosticFailure(error),
+      })
+      throw error
+    }
   }
 
   private async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
@@ -156,9 +239,9 @@ class ApiService {
 
     let resp: Response
     try {
-      resp = await fetch(url, config)
-    } catch (err) {
-      logger.error('[ApiService] Network error', err)
+      resp = await this.fetchWithDiagnostics(endpoint, url, config)
+    } catch {
+      logger.error('[ApiService] Network error')
       throw new Error('Network error')
     }
 
@@ -207,9 +290,9 @@ class ApiService {
           }
 
           try {
-            resp = await fetch(url, retryConfig)
-          } catch (err) {
-            logger.error('[ApiService] Network error during CSRF retry', err)
+            resp = await this.fetchWithDiagnostics(endpoint, url, retryConfig, retryAttempts)
+          } catch {
+            logger.error('[ApiService] Network error during CSRF retry')
             throw new Error('Network error')
           }
 
@@ -246,25 +329,16 @@ class ApiService {
         }
 
         if (!resp.ok) {
-          const err: ErrorWithStatus = new Error(`API error: ${resp.status} ${text}`)
-          err.status = resp.status
-          err.body = text
-          throw err
+          throw apiResponseError(endpoint, resp.status, text)
         }
       } else {
-        const err: ErrorWithStatus = new Error(`API error: ${resp.status} ${text}`)
-        err.status = resp.status
-        err.body = text
-        throw err
+        throw apiResponseError(endpoint, resp.status, text)
       }
     }
 
     if (!resp.ok) {
       const text = await resp.text().catch(() => '')
-      const err: ErrorWithStatus = new Error(`API error: ${resp.status} ${text}`)
-      err.status = resp.status
-      err.body = text
-      throw err
+      throw apiResponseError(endpoint, resp.status, text)
     }
 
     // Try to parse JSON, fallback to text if not JSON
@@ -288,22 +362,7 @@ class ApiService {
   }
 
   // Search API
-  // Deprecated compatibility shim removed. Use `intelligentSearch`, `searchIndexers`, or `searchByApi`.
-
-  async intelligentSearch(
-    query: string,
-    category?: string,
-    signal?: AbortSignal,
-  ): Promise<SearchResult[]> {
-    const body: Record<string, unknown> = { mode: 'Simple', query }
-    if (category) body['category'] = category
-    const resp = await this.request<SearchResult[] | { results?: SearchResult[] } | null>(
-      '/search',
-      { method: 'POST', body: JSON.stringify(body), signal },
-    )
-    const results = Array.isArray(resp) ? resp : (resp?.results ?? [])
-    return results
-  }
+  // Deprecated compatibility shim removed. Use `searchIndexers` or `searchByApi`.
 
   async searchIndexers(
     query: string,
@@ -507,10 +566,21 @@ class ApiService {
     asin?: string
     region?: string
     language?: string
+    qualityProfileId?: number
   }): Promise<MonitorAuthorResponse> {
     return this.request<MonitorAuthorResponse>('/authors/monitoring', {
       method: 'POST',
       body: JSON.stringify(payload),
+    })
+  }
+
+  async updateAuthorMonitoringProfile(
+    id: number,
+    qualityProfileId: number,
+  ): Promise<MonitoredAuthor> {
+    return this.request<MonitoredAuthor>(`/authors/monitoring/${id}/quality-profile`, {
+      method: 'PUT',
+      body: JSON.stringify({ qualityProfileId }),
     })
   }
 
@@ -536,10 +606,21 @@ class ApiService {
     asin?: string
     region?: string
     language?: string
+    qualityProfileId?: number
   }): Promise<MonitorSeriesResponse> {
     return this.request<MonitorSeriesResponse>('/series/monitoring', {
       method: 'POST',
       body: JSON.stringify(payload),
+    })
+  }
+
+  async updateSeriesMonitoringProfile(
+    id: number,
+    qualityProfileId: number,
+  ): Promise<MonitoredSeries> {
+    return this.request<MonitoredSeries>(`/series/monitoring/${id}/quality-profile`, {
+      method: 'PUT',
+      body: JSON.stringify({ qualityProfileId }),
     })
   }
 
@@ -566,18 +647,20 @@ class ApiService {
     return results
   }
 
-  async advancedSearch(params: {
-    title?: string
-    author?: string
-    isbn?: string
-    series?: string
-    asin?: string
-    region?: string
-    language?: string
-    pagination?: { page?: number; limit?: number }
-    cap?: number
-    durationSeconds?: number
-  }): Promise<SearchResult[]> {
+  async advancedSearch(
+    params: {
+      title?: string
+      author?: string
+      isbn?: string
+      series?: string
+      asin?: string
+      region?: string
+      language?: string
+      pagination?: { page?: number; limit?: number }
+      cap?: number
+    },
+    signal?: AbortSignal,
+  ): Promise<SearchResult[]> {
     const body: Record<string, unknown> = { mode: 'Advanced' }
     const hasAsin = !!params.asin
     if (params.title) (body as Record<string, unknown>).title = params.title
@@ -593,12 +676,9 @@ class ApiService {
     if (params.language) (body as Record<string, unknown>).language = params.language
     if (params.pagination) (body as Record<string, unknown>).pagination = params.pagination
     if (typeof params.cap === 'number') (body as Record<string, unknown>).cap = params.cap
-    if (typeof params.durationSeconds === 'number' && params.durationSeconds > 0) {
-      ;(body as Record<string, unknown>).durationSeconds = params.durationSeconds
-    }
     const resp = await this.request<SearchResult[] | { results?: SearchResult[] } | null>(
       '/search',
-      { method: 'POST', body: JSON.stringify(body) },
+      { method: 'POST', body: JSON.stringify(body), signal },
     )
     let results = Array.isArray(resp) ? resp : (resp?.results ?? [])
 
@@ -921,17 +1001,6 @@ class ApiService {
     })
   }
 
-  async updateRootFolderWeakStoragePolicy(
-    id: number,
-    policy: 'RetainSource' | 'DeleteSourceAfterVerifiedCopy',
-    expectedRevision: number,
-  ): Promise<RootFolder> {
-    return this.request<RootFolder>(`/rootfolders/${id}/weak-storage-policy`, {
-      method: 'PATCH',
-      body: JSON.stringify({ policy, expectedRevision }),
-    })
-  }
-
   async changeRootFolderPath(
     id: number,
     request: {
@@ -1195,7 +1264,14 @@ class ApiService {
 
   async addToLibrary(
     metadata: AudibleBookMetadata,
-    options?: AddToLibraryOptions,
+    options?: {
+      monitored?: boolean
+      qualityProfileId?: number
+      autoSearch?: boolean
+      searchResult?: SearchResult
+      destinationPath?: string
+      destinationRoot?: string
+    },
   ): Promise<{ message: string; audiobook: Audiobook }> {
     const normalizedMetadata = this.normalizeMetadataForApi(metadata)
     const sr = options?.searchResult
@@ -1212,7 +1288,7 @@ class ApiService {
       autoSearch: options?.autoSearch ?? false,
       searchResult: normalizedSearchResult,
       destinationPath: options?.destinationPath,
-      rootFolderId: options?.rootFolderId,
+      destinationRoot: options?.destinationRoot,
     }
     return this.request<{ message: string; audiobook: Audiobook }>('/library/add', {
       method: 'POST',
@@ -1356,6 +1432,13 @@ class ApiService {
         body: JSON.stringify(body),
       },
     )
+  }
+
+  async prepareLibraryImportDestination(id: number, root: string): Promise<{ target: string }> {
+    return this.request<{ target: string }>(`/library/${id}/move`, {
+      method: 'POST',
+      body: JSON.stringify({ importDestinationRoot: root, moveFiles: false }),
+    })
   }
 
   async getActiveMoveJobs(): Promise<
@@ -1663,38 +1746,29 @@ class ApiService {
             }
           } catch {}
         }
-      } catch (e) {
-        logger.debug('[ApiService] amazon-image-detect error', e)
+      } catch {
+        logger.debug('[ApiService] amazon-image-detect error')
       }
 
       return imageUrl
     }
     // If the stored path is the library cache path, convert to our images API endpoint
-    // Example stored path: /config/cache/images/library/B0DD5FX7QG.jpg
+    // Example stored path: /config/cache/images/library/B0DD5FX7QG.jpg?v=abc
     try {
-      const libMatch = imageUrl.match(/\/config\/cache\/images\/library\/(.+)$/)
-      if (libMatch && libMatch[1]) {
-        // Extract filename (with extension) and strip extension to use as identifier
-        const filename = libMatch[1]
-        const identifier = filename.replace(/\.[^.]+$/, '')
-        return buildApiImageUrl(identifier)
-      }
-    } catch (e) {
+      const libraryUrl = buildApiImageUrlFromCachePath(imageUrl, 'library')
+      if (libraryUrl) return libraryUrl
+    } catch {
       // fall back to default behavior below on any error
-      logger.debug('[ApiService] getImageUrl library-detect error', e)
+      logger.debug('[ApiService] getImageUrl library-detect error')
     }
 
     // If the stored path is the authors cache path, convert to our images API endpoint
-    // Example stored path: /config/cache/images/authors/AUTHORASIN.jpg
+    // Example stored path: /config/cache/images/authors/AUTHORASIN.jpg?v=abc
     try {
-      const authorMatch = imageUrl.match(/\/config\/cache\/images\/authors\/(.+)$/)
-      if (authorMatch && authorMatch[1]) {
-        const filename = authorMatch[1]
-        const identifier = filename.replace(/\.[^.]+$/, '')
-        return buildApiImageUrl(identifier)
-      }
-    } catch (e) {
-      logger.debug('[ApiService] getImageUrl authors-detect error', e)
+      const authorUrl = buildApiImageUrlFromCachePath(imageUrl, 'authors')
+      if (authorUrl) return authorUrl
+    } catch {
+      logger.debug('[ApiService] getImageUrl authors-detect error')
     }
 
     // Convert other relative URLs to absolute (no query-string auth tokens).
@@ -1978,11 +2052,6 @@ class ApiService {
         if (detail) {
           message = detail
         }
-      } else {
-        const text = await resp.text().catch(() => '')
-        if (text) {
-          message = `API error: ${resp.status} ${text}`
-        }
       }
 
       throw Object.assign(new Error(message), { status: resp.status })
@@ -2070,8 +2139,9 @@ class ApiService {
       const headers: Record<string, string> = headersToUse ? { ...headersToUse } : {}
 
       logger.debug('[ApiService] fetching antiforgery token', {
-        url: `${API_BASE_URL}/antiforgery/token`,
-        headers,
+        route: '/antiforgery/token',
+        authorizationPresent: !!headers['Authorization'],
+        apiKeyPresent: !!(headers['X-Api-Key'] || headers['x-api-key']),
       })
 
       const resp = await fetch(`${API_BASE_URL}/antiforgery/token`, {
@@ -2087,7 +2157,6 @@ class ApiService {
       const token = json?.token ?? null
       logger.debug('[ApiService] antiforgery token fetched', {
         tokenExists: !!token,
-        tokenLength: token ? token.length : 0,
       })
       // Cache the token in memory for the current session
       this.antiforgeryToken = token
@@ -2153,10 +2222,9 @@ class ApiService {
           const token = await this.fetchAntiforgeryToken()
           logger.debug('[ApiService] Fetched antiforgery token after login', {
             tokenExists: !!token,
-            tokenLength: token ? token.length : 0,
           })
-        } catch (e) {
-          logger.debug('[ApiService] Failed to fetch antiforgery token after login', e)
+        } catch {
+          logger.debug('[ApiService] Failed to fetch antiforgery token after login')
         }
       })()
       await this.tokenReadyPromise
@@ -2172,10 +2240,9 @@ class ApiService {
           const token = await this.fetchAntiforgeryToken()
           logger.debug('[ApiService] Fetched antiforgery token after anonymous login', {
             tokenExists: !!token,
-            tokenLength: token ? token.length : 0,
           })
-        } catch (e) {
-          logger.debug('[ApiService] Failed to fetch antiforgery token after anonymous login', e)
+        } catch {
+          logger.debug('[ApiService] Failed to fetch antiforgery token after anonymous login')
         }
       })()
       await this.tokenReadyPromise
@@ -2226,8 +2293,8 @@ class ApiService {
       try {
         await this.fetchAntiforgeryToken()
         logger.debug('[ApiService] Fetched antiforgery token after logout')
-      } catch (e) {
-        logger.debug('[ApiService] Failed to fetch antiforgery token after logout', e)
+      } catch {
+        logger.debug('[ApiService] Failed to fetch antiforgery token after logout')
       }
     }
   }
@@ -2243,9 +2310,6 @@ class ApiService {
 }
 
 export const apiService = new ApiService()
-
-// Compatibility export for legacy code expecting apiService.search
-export const search = apiService.advancedSearch.bind(apiService)
 
 // Export individual indexer functions for convenience
 export const getIndexers = () => apiService.getIndexers()

@@ -62,13 +62,13 @@ internal sealed class DirectDownloadProcessor(
         {
             if (!TryResolveSourcePolicy(download, out var policy, out var policyError))
             {
-                await MarkFailedAsync(downloadRepository, download, policyError, cancellationToken);
+                await MarkFailedAsync(scope.ServiceProvider, download, policyError, cancellationToken);
                 return;
             }
 
             if (!TryResolveArtifacts(download, policy, out var artifacts, out var validationError))
             {
-                await MarkFailedAsync(downloadRepository, download, validationError, cancellationToken);
+                await MarkFailedAsync(scope.ServiceProvider, download, validationError, cancellationToken);
                 return;
             }
 
@@ -122,8 +122,8 @@ internal sealed class DirectDownloadProcessor(
                 {
                     if (transfer.Artifact.ExpectedSize > 0 && knownLength != transfer.Artifact.ExpectedSize)
                     {
-                        throw new IOException(
-                            $"Direct-download artifact {transfer.Artifact.FileName} expected {transfer.Artifact.ExpectedSize} bytes but the response advertised {knownLength} bytes.");
+                        throw new DirectDownloadFailure(
+                            $"Direct-download artifact expected {transfer.Artifact.ExpectedSize} bytes but the response advertised {knownLength} bytes.");
                     }
 
                     if (transfer.Artifact.ExpectedSize == 0)
@@ -177,8 +177,8 @@ internal sealed class DirectDownloadProcessor(
 
                 if (expectedArtifactBytes > 0 && artifactBytesWritten != expectedArtifactBytes)
                 {
-                    throw new IOException(
-                        $"Direct-download artifact {transfer.Artifact.FileName} expected {expectedArtifactBytes} bytes but downloaded {artifactBytesWritten} bytes.");
+                    throw new DirectDownloadFailure(
+                        $"Direct-download artifact expected {expectedArtifactBytes} bytes but downloaded {artifactBytesWritten} bytes.");
                 }
 
                 File.Move(partialPath, transfer.FinalPath, overwrite: true);
@@ -208,8 +208,9 @@ internal sealed class DirectDownloadProcessor(
                 TryDeleteStagingDirectory(stagingRoot);
             }
 
-            await MarkFailedAsync(downloadRepository, download, $"Direct download failed: {exception.Message}", cancellationToken);
-            logger.LogWarning(exception, "Direct-download item {DownloadId} failed", download.Id);
+            var (reason, failure) = DirectDownloadFailure.Describe(exception);
+            await MarkFailedAsync(scope.ServiceProvider, download, $"Direct download failed: {reason}", cancellationToken);
+            logger.LogWarning("Direct-download item {DownloadId} failed: Reason={Reason} HttpError={HttpError} SocketError={SocketError}", download.Id, reason, failure.HttpError, failure.SocketError);
         }
     }
 
@@ -224,10 +225,10 @@ internal sealed class DirectDownloadProcessor(
         {
             await EnsureResolvedExternalTargetAsync(currentUri);
 
-            var response = await client.GetAsync(
-                currentUri,
-                HttpCompletionOption.ResponseHeadersRead,
-                cancellationToken);
+            using var request = new HttpRequestMessage(HttpMethod.Get, currentUri);
+            HttpDiagnosticContext.Create(HttpDiagnosticOperation.DirectDownload, null).Apply(request);
+            var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            logger.LogDebug("Direct-download response: Status={StatusCode} RedirectCount={RedirectCount}", (int)response.StatusCode, redirectCount);
 
             if (!IsRedirect(response.StatusCode))
             {
@@ -238,7 +239,7 @@ internal sealed class DirectDownloadProcessor(
             response.Dispose();
             if (location == null)
             {
-                throw new HttpRequestException("Direct download returned a redirect without a Location header.");
+                throw new DirectDownloadFailure("Direct download returned a redirect without a Location header.");
             }
 
             var redirectUri = location.IsAbsoluteUri
@@ -247,16 +248,16 @@ internal sealed class DirectDownloadProcessor(
 
             // Redirect validation is delegated to the selected source policy. This
             // keeps the transfer worker generic while preventing open-redirect abuse.
-            if (!policy.TryValidateRedirectUri(redirectUri, currentUri, out var redirectValidationError))
+            if (!policy.TryValidateRedirectUri(redirectUri, currentUri, out _))
             {
-                throw new HttpRequestException($"Direct download redirect was rejected: {redirectValidationError}");
+                throw new DirectDownloadFailure("Direct download redirect was rejected by the source policy.");
             }
 
             await EnsureResolvedExternalTargetAsync(redirectUri);
             currentUri = redirectUri;
         }
 
-        throw new HttpRequestException("Direct download exceeded the maximum redirect count.");
+        throw new DirectDownloadFailure("Direct download exceeded the maximum redirect count.");
     }
 
     private static bool IsRedirect(HttpStatusCode statusCode) =>
@@ -426,15 +427,37 @@ internal sealed class DirectDownloadProcessor(
         }
     }
 
-    private static async Task MarkFailedAsync(
-        IDownloadRepository downloadRepository,
+    private async Task MarkFailedAsync(
+        IServiceProvider services,
         Download download,
         string reason,
         CancellationToken cancellationToken)
     {
         download.Failed(reason);
         download.SetMetadata(DirectDownloadMetadataKeys.FailedAt, DateTime.UtcNow.ToString("O"));
-        await downloadRepository.UpdateAsync(download);
+        await services.GetRequiredService<IDownloadRepository>().UpdateAsync(download);
+
+        // The external-client monitor never sees a direct download, so this is the only way its
+        // failure reaches the blocklist, behind the same failed-download-handling gate as there.
+        try
+        {
+            var settings = await services.GetRequiredService<IConfigurationService>().GetApplicationSettingsAsync();
+            if (settings.FailedDownloadHandlingEnabled)
+            {
+                await FailedDownloadBlocker.BlockAsync(
+                    services.GetRequiredService<IBlocklistService>(),
+                    download,
+                    reason);
+            }
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException && exception is not OutOfMemoryException && exception is not StackOverflowException)
+        {
+            // The download is already recorded as failed; a lost blocklist row must not fault the cycle.
+            logger.LogWarning(
+                "Could not blocklist failed direct-download item {DownloadId}: {ErrorType}",
+                download.Id,
+                exception.GetType().Name);
+        }
     }
 
     private async Task EnsureResolvedExternalTargetAsync(Uri uri)
@@ -447,7 +470,7 @@ internal sealed class DirectDownloadProcessor(
             logger,
             allowPrivateTargets: false))
         {
-            throw new HttpRequestException("Direct download target resolved to a private or loopback address.");
+            throw new DirectDownloadFailure("Direct download target resolved to a private or loopback address.");
         }
     }
 

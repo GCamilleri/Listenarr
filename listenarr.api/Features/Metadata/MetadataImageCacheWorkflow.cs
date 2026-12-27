@@ -16,6 +16,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
+using Listenarr.Application.Common;
 
 namespace Listenarr.Api.Features.Metadata
 {
@@ -67,7 +68,7 @@ namespace Listenarr.Api.Features.Metadata
 
             foreach (var candidateAsin in candidateAsins)
             {
-                var cachedPath = await ResolveCachedImagePathAsync(candidateAsin);
+                var cachedPath = await ResolveCachedAuthorImagePathAsync(candidateAsin);
                 if (!string.IsNullOrWhiteSpace(cachedPath))
                 {
                     return (candidateAsin, cachedPath);
@@ -77,20 +78,106 @@ namespace Listenarr.Api.Features.Metadata
             return (candidateAsins.FirstOrDefault(), null);
         }
 
-        public async Task<string?> ResolveCachedImagePathAsync(string? asin)
+        public Task<string?> ResolveCachedAuthorImagePathAsync(string? asin)
+        {
+            return ResolveCachedImagePathAsync(asin, temporaryAsin => _imageCacheService.MoveToAuthorLibraryStorageAsync(temporaryAsin));
+        }
+
+        public Task<string?> ResolveCachedSeriesImagePathAsync(string? asin)
+        {
+            return ResolveCachedImagePathAsync(asin, temporaryAsin => _imageCacheService.MoveToSeriesLibraryStorageAsync(temporaryAsin));
+        }
+
+        /// <summary>
+        /// Downloads and caches an author image unless a fresh missing-image marker exists.
+        /// Returns the cached relative path with a leading slash, or null when skipped or failed.
+        /// </summary>
+        public Task<string?> TryCacheAuthorImageAsync(string? asin, string? imageUrl, bool forceRefresh = false)
+        {
+            return TryCacheImageAsync(
+                asin,
+                imageUrl,
+                forceRefresh,
+                "author",
+                (identifier, imageUrl, forceRefresh) =>
+                    _imageCacheService.MoveToAuthorLibraryStorageAsync(identifier, imageUrl, forceRefresh));
+        }
+
+        /// <summary>
+        /// Downloads and caches a series image unless a fresh missing-image marker exists.
+        /// Returns the cached relative path with a leading slash, or null when skipped or failed.
+        /// </summary>
+        public Task<string?> TryCacheSeriesImageAsync(string? asin, string? imageUrl, bool forceRefresh = false)
+        {
+            return TryCacheImageAsync(
+                asin,
+                imageUrl,
+                forceRefresh,
+                "series",
+                (identifier, imageUrl, forceRefresh) =>
+                    _imageCacheService.MoveToSeriesLibraryStorageAsync(identifier, imageUrl, forceRefresh));
+        }
+
+        private async Task<string?> TryCacheImageAsync(
+            string? identifier,
+            string? imageUrl,
+            bool forceRefresh,
+            string kind,
+            Func<string, string?, bool, Task<string?>> cacheImage)
+        {
+            if (string.IsNullOrWhiteSpace(identifier))
+            {
+                return null;
+            }
+
+            try
+            {
+                // ImageCacheService enforces fresh missing-image markers before downloading.
+                var cachedPath = await cacheImage(identifier, imageUrl, forceRefresh);
+                if (string.IsNullOrWhiteSpace(cachedPath))
+                {
+                    return null;
+                }
+
+                var publicPath = "/" + cachedPath.TrimStart('/');
+                return _imageCacheService.AppendCacheVersion(publicPath, cachedPath);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
+            {
+                _logger.LogWarning(ex, "Failed to cache {Kind} image for {Identifier}", kind, LogRedaction.SanitizeText(identifier));
+                return null;
+            }
+        }
+
+        private async Task<string?> ResolveCachedImagePathAsync(string? asin, Func<string, Task<string?>> promoteTemporaryImage)
         {
             if (string.IsNullOrWhiteSpace(asin)) return null;
 
             try
             {
                 var diskPath = await _imageCacheService.GetCachedImagePathAsync(asin);
-                return string.IsNullOrWhiteSpace(diskPath)
-                    ? null
-                    : "/" + diskPath.TrimStart('/');
+                if (string.IsNullOrWhiteSpace(diskPath))
+                {
+                    return null;
+                }
+
+                // Temporary images are deleted by the nightly cleanup. Promote them to their
+                // permanent folder before handing the path to the client.
+                if (ImageCachePathRules.IsTemporaryPath(diskPath))
+                {
+                    var promotedPath = await promoteTemporaryImage(asin);
+                    if (!string.IsNullOrWhiteSpace(promotedPath))
+                    {
+                        diskPath = promotedPath;
+                    }
+                }
+
+                var publicPath = "/" + diskPath.TrimStart('/');
+                return _imageCacheService.AppendCacheVersion(publicPath, diskPath);
             }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
             {
-                _logger.LogWarning(ex, "Failed to resolve cached author image path for ASIN {Asin}", asin);
+                _logger.LogWarning(ex, "Failed to resolve cached image path for ASIN {Asin}", asin);
                 return null;
             }
         }

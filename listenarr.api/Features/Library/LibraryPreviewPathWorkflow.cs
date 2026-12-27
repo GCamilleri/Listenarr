@@ -30,18 +30,21 @@ public sealed class LibraryPreviewPathWorkflow(
             var root = explicitRoot
                 ? request.DestinationRoot
                 : defaultRoot?.Path ?? settings.OutputPath;
-            // Preview must run the same calculation the add will run, or it describes a
-            // folder the add never creates. This is the identical call
-            // LibraryAddService.ApplyFolderPatternUnderRootAsync makes, on the identical
-            // metadata, so the preview is the stored BasePath.
-            //
+            var audiobook = request.Metadata.ToAudiobook();
+
+            AudiobookSeriesMembershipHelper.ApplyToAudiobook(
+                audiobook,
+                request.Metadata.SeriesMemberships,
+                request.Metadata.Series,
+                request.Metadata.SeriesNumber,
+                request.Metadata.SeriesAsin);
+
             // Preview owns the naming calculation, so preserve the generated relative
             // directory directly instead of re-deriving it from the full path through
             // live filesystem semantics. Read-only preview must not depend on CIFS/NFS/
             // FUSE case-sensitivity probes merely to recover a string it just produced.
-            var relativePath = fileNamingService.ApplyNamingPattern(
-                settings.FolderNamingPattern,
-                request.Metadata);
+            var relativePath = Listenarr.Application.Common.AudiobookDestinationPlanner.Render(
+                audiobook, settings, fileNamingService);
             var fullPath = FileUtils.CombineWithOptionalBase(
                 root ?? string.Empty,
                 relativePath);

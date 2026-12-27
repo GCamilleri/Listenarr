@@ -18,7 +18,6 @@
 
 using System.Security.Cryptography;
 using System.Text;
-using Listenarr.Domain.Common;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Listenarr.Api.Features.Library
@@ -60,12 +59,25 @@ namespace Listenarr.Api.Features.Library
 
         public Task<IActionResult> AddAsync(
             LibraryController.AddToLibraryRequest request,
-            CancellationToken cancellationToken = default) =>
-            _libraryAddService != null
+            CancellationToken cancellationToken = default)
+        {
+            // A book is only added with no ASIN or a well-formed one: an ASIN typed by hand that isn't
+            // one can never be looked up again, so Rescan metadata could never repair the book
+            var asin = request.Metadata?.Asin;
+            if (!string.IsNullOrWhiteSpace(asin) && !ImageIdentifierHelper.LooksLikeAsin(asin))
+            {
+                return Task.FromResult<IActionResult>(DestinationValidationResult(
+                    "asin_invalid",
+                    "An ASIN has 10 letters or digits.",
+                    field: "metadata.asin"));
+            }
+
+            return _libraryAddService != null
                 ? AddWithServiceAsync(request, cancellationToken)
                 : _mutationCoordinator.ExecuteExclusiveAsync(
                     _ => AddCoreAsync(request),
                     cancellationToken);
+        }
 
         private async Task<IActionResult> AddWithServiceAsync(
             LibraryController.AddToLibraryRequest request,
@@ -78,7 +90,7 @@ namespace Listenarr.Api.Features.Library
                 QualityProfileId = request.QualityProfileId,
                 AutoSearch = request.AutoSearch,
                 DestinationPath = request.DestinationPath,
-                RootFolderId = request.RootFolderId,
+                DestinationRoot = request.DestinationRoot,
                 SearchResult = request.SearchResult,
                 HistorySource = "AddNew",
                 HistoryMessage = $"Audiobook '{request.Metadata.Title}' added to library from Add New page"
@@ -98,6 +110,7 @@ namespace Listenarr.Api.Features.Library
                 return new ConflictObjectResult(new { message = result.Message, audiobook = result.Audiobook });
             }
 
+            StartAutoSearchAfterAdd(result.Audiobook, request.AutoSearch);
             return new OkObjectResult(new { message = result.Message, audiobook = result.Audiobook });
         }
 
@@ -139,73 +152,33 @@ namespace Listenarr.Api.Features.Library
                 audiobook,
                 metadata.SeriesMemberships,
                 metadata.Series,
-                AudibleBookMetadata.ToStringOrFirst(metadata.SeriesNumber));
+                AudibleBookMetadata.ToStringOrFirst(metadata.SeriesNumber),
+                metadata.SeriesAsin);
 
             AudiobookIdentifierMapper.SyncImportedIdentifiersFromLegacyFields(audiobook);
 
             _logger.LogInformation("Created Audiobook entity: Title={Title}, Asin={Asin}, PublishYear={PublishYear}",
                 LogRedaction.SanitizeText(audiobook.Title), LogRedaction.SanitizeText(audiobook.Asin), LogRedaction.SanitizeText(audiobook.PublishYear));
 
-            await AssignQualityProfileAsync(audiobook, request);
-
-            if (!string.IsNullOrWhiteSpace(request.DestinationPath))
+            var profileFailure = await AssignQualityProfileAsync(audiobook, request);
+            if (profileFailure != null)
             {
-                // Preserve valid Unix path-segment whitespace, but reject values that only become
-                // absolute after trimming accidental leading whitespace.
-                if (FileUtils.HasLeadingWhitespaceBeforeRootedPath(request.DestinationPath))
-                {
-                    return DestinationValidationResult(
-                        "destination_path_invalid",
-                        "DestinationPath is invalid: leading whitespace before an absolute path is not allowed.",
-                        request.DestinationPath);
-                }
+                return profileFailure;
+            }
 
-                if (!FileUtils.TryNormalizeUserProvidedDirectoryPathForCurrentOs(
-                    request.DestinationPath,
-                    out var normalizedDestinationPath,
-                    out var validationReason,
-                    rejectParentTraversal: true))
-                {
-                    return DestinationValidationResult(
-                        "destination_path_invalid",
-                        $"DestinationPath is invalid: {validationReason}",
-                        request.DestinationPath);
-                }
-
-                using var destinationScope = _scopeFactory.CreateScope();
-                var rootFolderService = destinationScope.ServiceProvider
-                    .GetRequiredService<IRootFolderService>();
-                var fileSystem = destinationScope.ServiceProvider.GetRequiredService<IFileSystem>();
-                var rootFolders = await rootFolderService.GetAllAsync();
-                ApplicationSettings? settings = null;
-                if (rootFolders.Count == 0)
-                {
-                    var configurationService = destinationScope.ServiceProvider
-                        .GetRequiredService<IConfigurationService>();
-                    settings = await configurationService.GetApplicationSettingsAsync();
-                }
-                var allowedDestinationRoots = FileUtils.GetValidMutationRootsForCurrentOs(
-                    rootFolders.Count > 0
-                        ? rootFolders.Select(root => root.Path)
-                        : [settings!.OutputPath]);
-                if (allowedDestinationRoots.Count == 0
-                    || !fileSystem.TryValidateMutationTarget(
-                        normalizedDestinationPath,
-                        allowedDestinationRoots,
-                        out normalizedDestinationPath,
-                        out _))
-                {
-                    return DestinationValidationResult(
-                        "destination_path_outside_roots",
-                        "DestinationPath must be inside a configured root folder or output path",
-                        normalizedDestinationPath);
-                }
-
-                audiobook.BasePath = normalizedDestinationPath;
-                // An explicitly supplied destination is the user's choice of folder.
-                audiobook.BasePathIsUserPinned = true;
-                _logger.LogInformation("Using requested destination path for audiobook '{Title}': {BasePath}",
-                    audiobook.Title, audiobook.BasePath);
+            using (var destinationScope = _scopeFactory.CreateScope())
+            {
+                var services = destinationScope.ServiceProvider;
+                var plan = await Listenarr.Application.Common.AudiobookDestinationPlanner.ResolveAsync(
+                    audiobook, request.DestinationPath, request.DestinationRoot,
+                    services.GetRequiredService<IRootFolderService>(),
+                    services.GetRequiredService<IConfigurationService>(),
+                    services.GetRequiredService<IFileSystem>(),
+                    services.GetRequiredService<IFileNamingService>());
+                if (plan.ErrorCode != null)
+                    return DestinationValidationResult(plan.ErrorCode, plan.ErrorMessage!, plan.RejectedPath);
+                audiobook.BasePath = plan.BasePath;
+                audiobook.BasePathIsUserPinned = plan.IsUserChosen;
             }
 
             if (!string.IsNullOrWhiteSpace(audiobook.BasePath))
@@ -230,6 +203,7 @@ namespace Listenarr.Api.Features.Library
                 return new ConflictObjectResult(new { message = "Audiobook already exists in library", audiobook = ex.Audiobook });
             }
 
+            audiobook.Added = DateTime.UtcNow;
             await _repo.AddAsync(audiobook);
             await ResolveAuthorAsinsAsync(audiobook);
             await SendAddedNotificationAsync(audiobook);
@@ -238,6 +212,7 @@ namespace Listenarr.Api.Features.Library
             _logger.LogInformation("Added audiobook '{Title}' (ASIN: {Asin}) to library with Monitored={Monitored}, QualityProfileId={QualityProfileId}, AutoSearch={AutoSearch}",
                 audiobook.Title, audiobook.Asin, request.Monitored, audiobook.QualityProfileId, request.AutoSearch);
 
+            StartAutoSearchAfterAdd(audiobook, request.AutoSearch);
             return new OkObjectResult(new { message = "Audiobook added to library successfully", audiobook });
         }
 
@@ -319,7 +294,7 @@ namespace Listenarr.Api.Features.Library
         {
             try
             {
-                var libraryImagePath = await _imageCacheService.MoveToLibraryStorageAsync(key, sourceImageUrl);
+                var libraryImagePath = await _imageCacheService.MoveToLibraryStorageAsync(key, sourceImageUrl, honorMissingMarker: false);
                 if (!string.IsNullOrWhiteSpace(libraryImagePath))
                 {
                     _logger.LogInformation("Moved image for {Label} {Value} to permanent library storage", label, LogRedaction.SanitizeText(logValue));
@@ -356,31 +331,6 @@ namespace Listenarr.Api.Features.Library
             return fallbackImageUrl;
         }
 
-        private async Task AssignQualityProfileAsync(Audiobook audiobook, LibraryController.AddToLibraryRequest request)
-        {
-            if (request.QualityProfileId.HasValue)
-            {
-                audiobook.QualityProfileId = request.QualityProfileId.Value;
-                _logger.LogInformation("Assigned custom quality profile ID {ProfileId} to new audiobook '{Title}'",
-                    request.QualityProfileId.Value, LogRedaction.SanitizeText(audiobook.Title));
-                return;
-            }
-
-            using var scope = _scopeFactory.CreateScope();
-            var qualityProfileService = scope.ServiceProvider.GetRequiredService<IQualityProfileService>();
-            var defaultProfile = await qualityProfileService.GetDefaultAsync();
-            if (defaultProfile != null)
-            {
-                audiobook.QualityProfileId = defaultProfile.Id;
-                _logger.LogInformation("Assigned default quality profile '{ProfileName}' (ID: {ProfileId}) to new audiobook '{Title}'",
-                    defaultProfile.Name, defaultProfile.Id, audiobook.Title);
-            }
-            else
-            {
-                _logger.LogWarning("No default quality profile found. New audiobook '{Title}' will not have a quality profile assigned.", LogRedaction.SanitizeText(audiobook.Title));
-            }
-        }
-
         private async Task ResolveAuthorAsinsAsync(Audiobook audiobook)
         {
             try
@@ -411,7 +361,7 @@ namespace Listenarr.Api.Features.Library
 
                         try
                         {
-                            var moved = await _imageCacheService.MoveToAuthorLibraryStorageAsync(info.Asin, info.Image);
+                            var moved = await _imageCacheService.MoveToAuthorLibraryStorageAsync(info.Asin, info.Image, honorMissingMarker: false);
                             if (moved != null)
                             {
                                 _logger.LogInformation("Cached author image for {Author} (ASIN: {Asin})", authorName, info.Asin);

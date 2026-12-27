@@ -74,9 +74,6 @@ public sealed partial class LibraryMoveWorkflow
                     rootFolder.CaseSensitivityMode,
                     directoryIdentityResolver,
                     cancellationToken,
-                    rootFolder.DirectoryObjectIdentityVersion,
-                    rootFolder.DirectoryObjectIdentity,
-                    rootFolder.DirectoryObjectIdentityUnavailableReason,
                     RootFolderPathSemantics.ResolvePersisted(rootFolder),
                     isManagedRoot: true,
                     managedRootFolderId: rootFolder.Id);
@@ -154,13 +151,6 @@ public sealed partial class LibraryMoveWorkflow
                 return DestinationValidationResult(
                     "destination_filesystem_identity_unavailable",
                     "Destination filesystem identity is unavailable.",
-                    final);
-            }
-            if (!targetBoundary.DirectoryIdentity.IsAvailable)
-            {
-                return DestinationValidationResult(
-                    "destination_physical_identity_unavailable",
-                    "Destination root physical identity is unavailable or changed.",
                     final);
             }
             if (targetBoundary.ManagedRootFolderId is int targetRootFolderId)
@@ -250,8 +240,8 @@ public sealed partial class LibraryMoveWorkflow
                             unavailableManagedRoots))
                     {
                         throw new ApplicationValidationException(
-                            "source_physical_identity_unavailable",
-                            "Source root physical identity is unavailable or changed.");
+                            "source_filesystem_authority_unavailable",
+                            "Source root path or case-sensitivity authority is unavailable or changed.");
                     }
 
                     var sourceManagedBoundary = configuredManagedSourceRoot == null
@@ -261,7 +251,6 @@ public sealed partial class LibraryMoveWorkflow
                             allowedMoveRoots);
                     if (configuredManagedSourceRoot != null
                         && (sourceManagedBoundary == null
-                            || !sourceManagedBoundary.DirectoryIdentity.IsAvailable
                             || sourceManagedBoundary.Semantics.Syntax
                                 != manifest.SourceIdentity.Syntax
                             || sourceManagedBoundary.Semantics.CaseSensitivity
@@ -272,8 +261,8 @@ public sealed partial class LibraryMoveWorkflow
                                 sourceManagedBoundary.Semantics)))
                     {
                         throw new ApplicationValidationException(
-                            "source_physical_identity_unavailable",
-                            "Source root physical identity is unavailable or changed.");
+                            "source_filesystem_authority_unavailable",
+                            "Source root path or case-sensitivity authority is unavailable or changed.");
                     }
                     var sourceStorage = await ResolveReadableSourceStorageAsync(
                         sourceManagedBoundary,
@@ -306,10 +295,48 @@ public sealed partial class LibraryMoveWorkflow
                         }
                     }
 
+                    // A configured library owns the placement contract. Keep the
+                    // physical manifest rooted at its tracked files, and map that
+                    // coordinate relative to the requested logical destination.
+                    // A flat shared-root layout is still a logical placement;
+                    // its manifest remains limited to this audiobook's files.
+                    // External sources and missing legacy placement retain
+                    // their established explicit repair behavior.
+                    MovePlacementCoordinates? placement = null;
+                    var physicalTarget = final;
+                    if (sourceManagedBoundary != null
+                        && !string.IsNullOrWhiteSpace(currentAudiobook.BasePath))
+                    {
+                        if (!FileSystemPathIdentity.TryCanonicalizeUnambiguousStoredAbsolutePathForHost(
+                                currentAudiobook.BasePath, out var canonicalPlacement, out _)
+                            || !FileSystemPathIdentity.IsSameOrInside(
+                                canonicalPlacement, sourceManagedBoundary.Path,
+                                sourceManagedBoundary.Semantics))
+                        {
+                            throw new ApplicationValidationException(
+                                "move_placement_invalid",
+                                "The stored audiobook directory crosses its tracked filesystem boundary. Repair placement before moving.");
+                        }
+                        placement = new MovePlacementCoordinates(currentAudiobook.BasePath, final);
+                        if (!placement.TryMapPhysicalTarget(
+                                manifest.SourceRoot, manifest.SourceIdentity.Semantics,
+                                targetIdentity.Semantics, out physicalTarget)
+                            || FindAllowedMoveRoot(physicalTarget, allowedMoveRoots) != targetBoundary
+                            || UnavailableManagedRootOutranksTargetBoundary(
+                                physicalTarget, targetBoundary, unavailableManagedRoots)
+                            || !_fileSystem.TryValidateMutationTarget(
+                                physicalTarget, [targetBoundary.Path], out physicalTarget, out _))
+                        {
+                            throw new ApplicationValidationException(
+                                "move_placement_invalid",
+                                "The audiobook's physical move destination cannot be mapped safely within the requested library boundary.");
+                        }
+                    }
+
                     if (AreSameMoveEndpoint(
                             manifest.SourceRoot,
                             manifest.SourceIdentity,
-                            final,
+                            physicalTarget,
                             targetIdentity))
                     {
                         throw new ApplicationValidationException(
@@ -343,7 +370,7 @@ public sealed partial class LibraryMoveWorkflow
                         {
                             var cleanupBoundary = await _cleanupBoundaryResolver.ResolveAsync(
                                 manifest.SourceRoot,
-                                final,
+                                physicalTarget,
                                 rootFolders,
                                 cancellationToken: lockedToken);
                             sourceCleanupBoundary = cleanupBoundary.Boundary;
@@ -367,35 +394,12 @@ public sealed partial class LibraryMoveWorkflow
                         }
                     }
 
-                    var sourceAuthorizationBoundary = sourceCleanupBoundary
-                        ?? sourceManagedBoundary?.Path
-                        ?? manifest.SourceIdentity.BoundaryPath;
-                    DirectoryObjectIdentityResolution sourceDirectoryIdentity;
-                    if (sourceManagedBoundary != null
-                        && FileSystemPathIdentity.AreEquivalent(
-                            sourceAuthorizationBoundary,
-                            sourceManagedBoundary.Path,
-                            sourceManagedBoundary.Semantics))
-                    {
-                        sourceDirectoryIdentity = sourceManagedBoundary.DirectoryIdentity;
-                    }
-                    else
-                    {
-                        sourceDirectoryIdentity = await directoryIdentityResolver.ResolveAsync(
-                            sourceAuthorizationBoundary,
-                            lockedToken);
-                    }
-                    if (!sourceDirectoryIdentity.IsAvailable)
-                    {
-                        throw new ApplicationValidationException(
-                            "source_physical_identity_unavailable",
-                            "Source root physical identity is unavailable or changed.");
-                    }
-
-                    // MoveJob.SourceCleanupBoundary also persists the path paired with the
-                    // source boundary-generation authorization. Keep the managed root path
-                    // even when ancestor cleanup is disabled; DeleteEmptySource remains the
-                    // independent switch that authorizes directory retirement.
+                    // MoveJob.SourceCleanupBoundary persists only the path/config
+                    // boundary. Each execution attempt pins that boundary live before any
+                    // mutation; no persisted directory object identity is required.
+                    // Keep the managed root path even when ancestor cleanup is disabled;
+                    // DeleteEmptySource remains the independent switch that authorizes
+                    // directory retirement.
                     var persistedSourceBoundary = sourceCleanupBoundary
                         ?? sourceManagedBoundary?.Path;
 
@@ -414,7 +418,7 @@ public sealed partial class LibraryMoveWorkflow
                             "Source files will be retained because verified cleanup policy resolution is unavailable.")
                         : await _sourceCleanupPolicyResolver.ResolveAsync(
                             manifest.SourceRoot,
-                            final,
+                            physicalTarget,
                             lockedToken);
                     (sourceCleanupAuthorization, var forceCopyAndRetainSource, effectiveDeleteEmptySource) =
                         ApplySourceStorageCapabilities(
@@ -428,12 +432,8 @@ public sealed partial class LibraryMoveWorkflow
                             manifest.SourceRoot,
                             manifest.SourceIdentity,
                             manifest.Entries,
-                            final,
+                            physicalTarget,
                             targetIdentity,
-                            sourceDirectoryIdentity.Version!.Value,
-                            sourceDirectoryIdentity.Value!,
-                            targetBoundary.DirectoryIdentity.Version!.Value,
-                            targetBoundary.DirectoryIdentity.Value!,
                             effectiveDeleteEmptySource,
                             persistedSourceBoundary,
                             SourceCleanupMode: sourceCleanupAuthorization.Mode,
@@ -443,7 +443,8 @@ public sealed partial class LibraryMoveWorkflow
                             TargetPolicyRevision: sourceCleanupAuthorization.TargetPolicyRevision,
                             SourceStorageContractRevision: sourceCleanupAuthorization.SourceStorageContractRevision,
                             TargetStorageContractRevision: sourceCleanupAuthorization.TargetStorageContractRevision,
-                            ForceCopyAndRetainSource: forceCopyAndRetainSource),
+                            ForceCopyAndRetainSource: forceCopyAndRetainSource,
+                            Placement: placement),
                         lockedToken);
                 },
                 cancellationToken);

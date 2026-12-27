@@ -22,16 +22,16 @@ namespace Listenarr.Application.Downloads.Queue
     internal static class DownloadQueueDiagnostics
     {
         public static void ObserveFaultedPollTask(
-            Task<List<QueueItem>> pollTask,
+            Task<DownloadClientQueueSnapshot> pollTask,
             DownloadClientConfiguration client,
             ILogger logger)
         {
             _ = pollTask.ContinueWith(task =>
             {
-                if (task.Exception != null)
+                if (task.Exception is { } exception)
                 {
-                    logger.LogDebug(task.Exception, "Observed late poll failure after timeout for client {ClientName}", client.Name ?? client.Id);
-                    _ = task.Exception;
+                    logger.LogDebug("Observed late poll failure after timeout for client {ClientId}. Failure={Failure}",
+                        client.Id, ExceptionLogDiagnostics.Describe(exception));
                 }
             }, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
         }

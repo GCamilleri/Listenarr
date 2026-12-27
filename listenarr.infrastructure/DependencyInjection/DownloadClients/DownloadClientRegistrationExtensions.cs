@@ -24,21 +24,25 @@ internal static class DownloadClientRegistrationExtensions
 {
     public static IServiceCollection AddDownloadClientHttpClients(this IServiceCollection services)
     {
+        // The retry policy is stateless, so one instance shared by every client is correct and is
+        // how Polly is meant to be used. A circuit breaker is not: its open/closed state and its
+        // failure count live inside the policy instance. Sharing one gives all these clients a
+        // single global breaker rather than one each, so a run of failures against any one of them
+        // stops polling for all of them. Each client type gets its own.
         var retryPolicy = HttpPolicyExtensions.HandleTransientHttpError()
             .WaitAndRetryAsync(3, attempt => TimeSpan.FromSeconds(Math.Pow(2, attempt)));
-        var circuitBreakerPolicy = HttpPolicyExtensions.HandleTransientHttpError()
-            .CircuitBreakerAsync(3, TimeSpan.FromSeconds(30));
 
         services.AddHttpClient("DownloadClient")
             .ConfigureHttpClient(client => client.Timeout = TimeSpan.FromSeconds(30))
             .ConfigurePrimaryHttpMessageHandler(CreateHandler)
             .AddPolicyHandler(retryPolicy)
-            .AddPolicyHandler(circuitBreakerPolicy);
+            .AddPolicyHandler(CreateCircuitBreakerPolicy());
 
-        AddAdapterClient(services, DownloadClientTypes.Qbittorrent, useCookies: true, retryPolicy, circuitBreakerPolicy);
-        AddAdapterClient(services, DownloadClientTypes.Transmission, useCookies: false, retryPolicy, circuitBreakerPolicy);
-        AddAdapterClient(services, DownloadClientTypes.Sabnzbd, useCookies: false, retryPolicy, circuitBreakerPolicy);
-        AddAdapterClient(services, DownloadClientTypes.Nzbget, useCookies: false, retryPolicy, circuitBreakerPolicy);
+        AddAdapterClient(services, DownloadClientTypes.Qbittorrent, useCookies: true, retryPolicy);
+        AddAdapterClient(services, DownloadClientTypes.Transmission, useCookies: false, retryPolicy);
+        AddAdapterClient(services, DownloadClientTypes.Deluge, useCookies: false, retryPolicy);
+        AddAdapterClient(services, DownloadClientTypes.Sabnzbd, useCookies: false, retryPolicy);
+        AddAdapterClient(services, DownloadClientTypes.Nzbget, useCookies: false, retryPolicy);
         return services;
     }
 
@@ -53,9 +57,9 @@ internal static class DownloadClientRegistrationExtensions
         services.TryAddSingleton(TimeProvider.System);
         services.AddScoped<INzbUrlResolver, NzbUrlResolver>();
         services.AddScoped<ITorrentFileDownloader, TorrentFileDownloader>();
-
         services.AddQbittorrentWorkflows();
         services.AddTransmissionWorkflows();
+        services.AddDelugeWorkflows();
         services.AddSabnzbdWorkflows();
         services.AddNzbgetWorkflows();
 
@@ -74,6 +78,15 @@ internal static class DownloadClientRegistrationExtensions
             sp.GetRequiredService<TransmissionQueueFetchWorkflow>(),
             sp.GetRequiredService<TransmissionItemFetchWorkflow>(),
             sp.GetRequiredService<TransmissionImportItemResolver>()));
+        services.AddScoped<IDownloadClientAdapter>(sp => new DelugeAdapter(
+            sp.GetRequiredService<DelugeRpcClient>(),
+            sp.GetRequiredService<DelugeConnectionTester>(),
+            sp.GetRequiredService<DelugeAddWorkflow>(),
+            sp.GetRequiredService<DelugeRemovalWorkflow>(),
+            sp.GetRequiredService<DelugeQueueFetchWorkflow>(),
+            sp.GetRequiredService<DelugeItemFetchWorkflow>(),
+            sp.GetRequiredService<DelugeImportItemResolver>(),
+            sp.GetRequiredService<ILogger<DelugeAdapter>>()));
         services.AddScoped<IDownloadClientAdapter>(sp => new SabnzbdAdapter(
             sp.GetRequiredService<SabnzbdConnectionTester>(),
             sp.GetRequiredService<SabnzbdAddWorkflow>(),
@@ -226,11 +239,16 @@ internal static class DownloadClientRegistrationExtensions
                 sp.GetRequiredService<IHttpClientFactory>(),
                 DownloadClientTypes.Nzbget));
         services.AddScoped<NzbgetHistoryReader>();
+
+        // Warn-once state for failed history entries has to outlive the scoped workflow
+        // that reads it, or every poll would be a first sighting again.
+        services.AddSingleton<NzbgetFailedHistoryWarningTracker>();
         services.AddScoped<NzbgetHistoryEnrichmentWorkflow>(sp =>
             new NzbgetHistoryEnrichmentWorkflow(
                 sp.GetRequiredService<NzbgetHistoryReader>(),
                 sp.GetRequiredService<ILogger<NzbgetAdapter>>(),
-                sp.GetRequiredService<TimeProvider>()));
+                sp.GetRequiredService<TimeProvider>(),
+                sp.GetRequiredService<NzbgetFailedHistoryWarningTracker>()));
         services.AddScoped<NzbgetConnectionTester>(sp =>
             new NzbgetConnectionTester(
                 sp.GetRequiredService<NzbgetXmlRpcClient>(),
@@ -264,18 +282,56 @@ internal static class DownloadClientRegistrationExtensions
         return services;
     }
 
+    // A new breaker per call. Returning a fresh instance is the whole point: one shared instance
+    // would put every download client behind a single circuit.
+    internal static IAsyncPolicy<HttpResponseMessage> CreateCircuitBreakerPolicy() =>
+        HttpPolicyExtensions.HandleTransientHttpError()
+            .CircuitBreakerAsync(3, TimeSpan.FromSeconds(30));
+
+    private static IServiceCollection AddDelugeWorkflows(this IServiceCollection services)
+    {
+        services.AddScoped<DelugeRpcClient>(sp =>
+            new DelugeRpcClient(
+                sp.GetRequiredService<IHttpClientFactory>(),
+                DownloadClientTypes.Deluge,
+                sp.GetRequiredService<ILogger<DelugeAdapter>>()));
+        services.AddScoped<DelugeConnectionTester>(sp =>
+            new DelugeConnectionTester(
+                sp.GetRequiredService<DelugeRpcClient>(),
+                sp.GetRequiredService<ILogger<DelugeAdapter>>()));
+        services.AddScoped<DelugeAddWorkflow>(sp =>
+            new DelugeAddWorkflow(
+                sp.GetRequiredService<DelugeRpcClient>(),
+                sp.GetRequiredService<ILogger<DelugeAdapter>>()));
+        services.AddScoped<DelugeRemovalWorkflow>(sp =>
+            new DelugeRemovalWorkflow(
+                sp.GetRequiredService<DelugeRpcClient>()));
+        services.AddScoped<DelugeQueueFetchWorkflow>(sp =>
+            new DelugeQueueFetchWorkflow(
+                sp.GetRequiredService<DelugeRpcClient>(),
+                sp.GetRequiredService<ILogger<DelugeAdapter>>()));
+        services.AddScoped<DelugeItemFetchWorkflow>(sp =>
+            new DelugeItemFetchWorkflow(
+                sp.GetRequiredService<DelugeRpcClient>(),
+                sp.GetRequiredService<ILogger<DelugeAdapter>>()));
+        services.AddScoped<DelugeImportItemResolver>(sp =>
+            new DelugeImportItemResolver(
+                sp.GetRequiredService<DelugeRpcClient>(),
+                sp.GetRequiredService<ILogger<DelugeAdapter>>()));
+        return services;
+    }
+
     private static void AddAdapterClient(
         IServiceCollection services,
         string name,
         bool useCookies,
-        IAsyncPolicy<HttpResponseMessage> retryPolicy,
-        IAsyncPolicy<HttpResponseMessage> circuitBreakerPolicy)
+        IAsyncPolicy<HttpResponseMessage> retryPolicy)
     {
         services.AddHttpClient(name)
             .ConfigureHttpClient(client => client.Timeout = TimeSpan.FromSeconds(30))
             .ConfigurePrimaryHttpMessageHandler(() => CreateHandler(useCookies))
             .SetHandlerLifetime(TimeSpan.FromMinutes(5))
-            .AddPolicyHandler(circuitBreakerPolicy)
+            .AddPolicyHandler(CreateCircuitBreakerPolicy())
             .AddPolicyHandler(retryPolicy);
     }
 

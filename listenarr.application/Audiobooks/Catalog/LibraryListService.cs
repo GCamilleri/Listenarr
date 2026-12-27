@@ -17,6 +17,8 @@
  */
 
 
+using Listenarr.Application.Common;
+
 namespace Listenarr.Application.Audiobooks.Catalog
 {
     public class LibraryListService : ILibraryListService
@@ -34,17 +36,20 @@ namespace Listenarr.Application.Audiobooks.Catalog
         private readonly IAudiobookFileRepository _audiobookFileRepository;
         private readonly IQualityProfileRepository _qualityProfileRepository;
         private readonly IDownloadRepository _downloadRepository;
+        private readonly IImageCacheService _imageCacheService;
 
         public LibraryListService(
             IAudiobookRepository audiobookRepository,
             IAudiobookFileRepository audiobookFileRepository,
             IQualityProfileRepository qualityProfileRepository,
-            IDownloadRepository downloadRepository)
+            IDownloadRepository downloadRepository,
+            IImageCacheService imageCacheService)
         {
             _audiobookRepository = audiobookRepository;
             _audiobookFileRepository = audiobookFileRepository;
             _qualityProfileRepository = qualityProfileRepository;
             _downloadRepository = downloadRepository;
+            _imageCacheService = imageCacheService;
         }
 
         public async Task<IReadOnlyList<LibraryAudiobookListItem>> GetAllAsync()
@@ -70,6 +75,8 @@ namespace Listenarr.Application.Audiobooks.Catalog
             var fileSummaryRows = await _audiobookFileRepository.GetFormatSummariesAsync();
             var fileCountById = await _audiobookFileRepository.GetCountsByAudiobookIdAsync();
             var membershipsByAudiobookId = await _audiobookRepository.GetAllSeriesMembershipsGroupedByAudiobookIdAsync();
+            var asinRegions = await _audiobookRepository.GetAsinRegionsAsync();
+            var asinsByAudiobookId = await _audiobookRepository.GetAsinIdentifiersGroupedByAudiobookIdAsync();
             var filesByAudiobookId = fileSummaryRows
                 .GroupBy(f => f.AudiobookId)
                 .ToDictionary(g => g.Key, g => (IReadOnlyList<AudiobookFormatSummary>)g.ToList());
@@ -111,6 +118,7 @@ namespace Listenarr.Application.Audiobooks.Catalog
                     Narrators = a.Narrators?.ToArray(),
                     PublishYear = a.PublishYear,
                     PublishedDate = a.PublishedDate,
+                    Added = a.Added,
                     Series = a.Series,
                     SeriesNumber = a.SeriesNumber,
                     SeriesMemberships = membershipsByAudiobookId.TryGetValue(a.Id, out var memberships) && memberships.Count > 0
@@ -126,12 +134,16 @@ namespace Listenarr.Application.Audiobooks.Catalog
                         : null,
                     Genres = a.Genres?.ToArray(),
                     Asin = a.Asin,
+                    AsinRegion = a.Asin != null && asinRegions.TryGetValue((a.Id, a.Asin.Trim().ToUpperInvariant()), out var asinRegion)
+                        ? asinRegion
+                        : null,
+                    BrokenReasons = FindBrokenReasons(a, asinsByAudiobookId),
                     OpenLibraryId = a.OpenLibraryId,
                     Publisher = a.Publisher,
                     Language = a.Language,
                     Runtime = a.Runtime,
                     Edition = a.Edition,
-                    ImageUrl = a.ImageUrl,
+                    ImageUrl = _imageCacheService.AppendCacheVersion(a.ImageUrl),
                     Monitored = a.Monitored,
                     BasePath = a.BasePath,
                     BasePathIsUserPinned = a.BasePathIsUserPinned,
@@ -150,6 +162,20 @@ namespace Listenarr.Application.Audiobooks.Catalog
                          files)
                 };
             }).ToList();
+        }
+
+        // The book's main ASIN identifier (the repository lists it first) is what Audible is asked
+        // with; a book without identifiers falls back to its ASIN field
+        private static string[] FindBrokenReasons(
+            Audiobook audiobook,
+            Dictionary<int, List<AudiobookExternalIdentifier>> asinsByAudiobookId)
+        {
+            var main = asinsByAudiobookId.TryGetValue(audiobook.Id, out var asins) ? asins[0] : null;
+            return BrokenBookRules.FindReasons(
+                audiobook.Title,
+                audiobook.Authors,
+                main?.ValueNormalized ?? audiobook.Asin,
+                main?.Region);
         }
     }
 }

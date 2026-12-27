@@ -64,12 +64,11 @@ namespace Listenarr.Api.Features.Metadata
             _seriesCatalogService = seriesCatalogService;
             _logger = logger;
             _imageCacheWorkflow = new MetadataImageCacheWorkflow(_audiobookRepository, _imageCacheService, _logger);
-            _lookupCacheWorkflow = new MetadataLookupCacheWorkflow(_audiobookRepository, _imageCacheService, _imageCacheWorkflow, _logger);
+            _lookupCacheWorkflow = new MetadataLookupCacheWorkflow(_audiobookRepository, _imageCacheWorkflow, _logger);
             _lookupResponseCache = new MetadataLookupResponseCache(_cache);
             _authorLookupWorkflow = new MetadataAuthorLookupWorkflow(
                 _audibleService,
                 _audnexusService,
-                _imageCacheService,
                 _cache,
                 _imageCacheWorkflow,
                 _lookupCacheWorkflow,
@@ -77,7 +76,6 @@ namespace Listenarr.Api.Features.Metadata
                 _logger);
             _seriesLookupWorkflow = new MetadataSeriesLookupWorkflow(
                 _audibleService,
-                _imageCacheService,
                 _seriesCatalogService,
                 _cache,
                 _imageCacheWorkflow,
@@ -116,8 +114,8 @@ namespace Listenarr.Api.Features.Metadata
             }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
             {
-                _logger.LogError(ex, "Error fetching metadata for ASIN: {Asin}", asin);
-                return StatusCode(500, $"Error fetching metadata: {ex.Message}");
+                _logger.LogError("Error fetching metadata for ASIN: {Asin}. Failure={Failure}", asin, ExceptionLogDiagnostics.Describe(ex));
+                return StatusCode(500, "Error fetching metadata");
             }
         }
 
@@ -151,7 +149,7 @@ namespace Listenarr.Api.Features.Metadata
             }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
             {
-                _logger.LogError(ex, "Error fetching Audible metadata for ASIN: {Asin}", asin);
+                _logger.LogError("Error fetching Audible metadata for ASIN: {Asin}. Failure={Failure}", asin, ExceptionLogDiagnostics.Describe(ex));
                 return StatusCode(500, "Internal server error");
             }
         }
@@ -292,7 +290,7 @@ namespace Listenarr.Api.Features.Metadata
             }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
             {
-                _logger.LogError(ex, "Error fetching author catalog for {Name}", name);
+                _logger.LogError("Error fetching author catalog for {Name}. Failure={Failure}", name, ExceptionLogDiagnostics.Describe(ex));
                 return StatusCode(500, "Internal server error");
             }
         }
@@ -417,7 +415,7 @@ namespace Listenarr.Api.Features.Metadata
             }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
             {
-                _logger.LogError(ex, "Error fetching series catalog for {Name}", name);
+                _logger.LogError("Error fetching series catalog for {Name}. Failure={Failure}", name, ExceptionLogDiagnostics.Describe(ex));
                 return StatusCode(500, "Internal server error");
             }
         }

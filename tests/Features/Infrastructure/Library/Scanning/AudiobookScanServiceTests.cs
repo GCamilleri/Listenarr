@@ -9,6 +9,172 @@ namespace Listenarr.Tests.Features.Infrastructure.Library.Scanning;
 [Trait("Category", "Infrastructure")]
 public sealed class AudiobookScanServiceTests : BaseTests
 {
+    [LinuxTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ScanAsync_LargeFolder_ClosesDiscoveredFileAndDirectoryHandles(bool separateDirectories) =>
+        ScanLargeFolderAsync(FileService.GetTempDirectory("scan-service-bounded-handles"), separateDirectories);
+
+    [NetworkStorageTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ScanAsync_LargeMountedFolder_ClosesDiscoveredHandles(bool separateDirectories)
+    {
+        var mountPath = Environment.GetEnvironmentVariable(NetworkStorageTheoryAttribute.PathEnvironmentVariable)!;
+        var root = Directory.CreateDirectory(Path.Join(mountPath, "scan-bounded-handles-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            await ScanLargeFolderAsync(root, separateDirectories);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private async Task ScanLargeFolderAsync(string root, bool separateDirectories)
+    {
+        const int fileCount = 600;
+        var bookDirectory = Directory.CreateDirectory(Path.Join(root, "Requested Book")).FullName;
+        for (var index = 0; index < fileCount; index++)
+        {
+            var parent = separateDirectories
+                ? Directory.CreateDirectory(Path.Join(bookDirectory, $"Disc {index:D4}")).FullName
+                : bookDirectory;
+            File.WriteAllText(Path.Join(parent, $"{index:D4}.m4b"), "audio");
+        }
+
+        var observedHandleCount = 0;
+        var fileService = new Mock<IAudiobookFileService>(MockBehavior.Strict);
+        fileService.Setup(service => service.EnsureAudiobookFileAsync(
+                It.IsAny<Audiobook>(),
+                It.IsAny<IAudiobookFileRegistrationLease>(),
+                It.IsAny<string?>(),
+                It.IsAny<CancellationToken>()))
+            .Callback<Audiobook, IAudiobookFileRegistrationLease, string?, CancellationToken>(
+                (_, lease, _, _) =>
+                {
+                    var scanHandles = Directory.EnumerateFiles("/proc/self/fd")
+                        .Count(path => new FileInfo(path).LinkTarget is { } target
+                            && (target == root || target.StartsWith(root + "/", StringComparison.Ordinal)));
+                    observedHandleCount = Math.Max(observedHandleCount, scanHandles);
+                    Assert.True(lease.MatchesCurrentPublication());
+                    Assert.Equal("audio", File.ReadAllText(lease.MetadataPath));
+                })
+            .ReturnsAsync(true);
+        _services.AddSingleton(fileService.Object);
+        Init();
+        var audiobook = await _audiobookRepository.AddAsync(new AudiobookBuilder()
+            .WithTitle("Requested Book").WithBasePath(bookDirectory).Build());
+        await _provider.GetRequiredService<IRootFolderService>().CreateAsync(new RootFolderBuilder()
+            .WithPath(root).WithName("Bounded scan root")
+            .WithCaseSensitivityMode(FileSystemCaseSensitivityMode.Sensitive).Build());
+        var authorization = await _provider.GetRequiredService<IScanPathAuthorizationService>()
+            .AuthorizeAsync(root);
+        Assert.True(authorization.IsAuthorized, authorization.Error);
+        var identity = Assert.IsType<PathIdentitySnapshot>(authorization.Identity);
+        var result = await _provider.GetRequiredService<IAudiobookScanService>()
+            .ScanAsync(new AudiobookScanCommand(audiobook.Id, root, identity));
+
+        Assert.True(result.IsComplete);
+        Assert.Equal(fileCount, result.AttributedFiles.Count);
+        Assert.Equal(fileCount, result.CreatedCount);
+        Assert.InRange(observedHandleCount, 1, 32);
+        fileService.Verify(service => service.EnsureAudiobookFileAsync(
+            It.IsAny<Audiobook>(), It.IsAny<IAudiobookFileRegistrationLease>(),
+            It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Exactly(fileCount));
+    }
+
+    [Fact]
+    public async Task ScanAsync_NestedDirectoryReplacedAfterDiscovery_PreservesTrackedRows()
+    {
+        var root = FileService.GetTempDirectory("scan-service-nested-snapshot-race");
+        var bookDirectory = Directory.CreateDirectory(Path.Join(root, "Author", "Book")).FullName;
+        var original = await FileService.GetFileAsync(bookDirectory, "Book.m4b", "original-audio");
+        var displaced = Path.Join(root, "OriginalBook");
+        await _applicationSettingsRepository.SaveAsync(new ApplicationSettingsBuilder()
+            .WithOutputPath(FileService.GetTempPath()).Build());
+        var authorization = await _provider.GetRequiredService<IScanPathAuthorizationService>()
+            .AuthorizeAsync(root);
+        Assert.True(authorization.IsAuthorized, authorization.Error);
+        var identity = Assert.IsType<PathIdentitySnapshot>(authorization.Identity);
+        var checks = 0;
+        var replaced = false;
+        var authorizer = new Mock<IScanPathAuthorizationService>(MockBehavior.Strict);
+        authorizer.Setup(service => service.AuthorizeAsync(root, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() =>
+            {
+                if (++checks == 2)
+                {
+                    try
+                    {
+                        Directory.Move(bookDirectory, displaced);
+                        Directory.CreateDirectory(bookDirectory);
+                        replaced = true;
+                    }
+                    catch (IOException) when (OperatingSystem.IsWindows())
+                    {
+                        // Retained native handles may prevent replacement altogether.
+                    }
+                }
+                return authorization;
+            });
+        Init(builder => builder.WithSingleton(authorizer.Object));
+        var audiobook = await _audiobookRepository.AddAsync(new AudiobookBuilder()
+            .WithTitle("Book").WithAuthor("Author").WithBasePath(root).Build());
+        var tracked = await _audiobookFileRepository.AddAsync(new AudiobookFileBuilder()
+            .WithAudiobook(audiobook).WithPath(original).Build());
+
+        var failure = await Record.ExceptionAsync(() =>
+            _provider.GetRequiredService<IAudiobookScanService>().ScanAsync(
+                new AudiobookScanCommand(audiobook.Id, root, identity)));
+
+        if (replaced) Assert.IsType<InvalidOperationException>(failure);
+        else Assert.Null(failure);
+        Assert.True(checks >= 2);
+
+        var surviving = Assert.Single(await _audiobookFileRepository.GetByAudiobookIdAsync(audiobook.Id));
+        Assert.Equal(tracked.Id, surviving.Id);
+        Assert.Equal(original, surviving.Path);
+        Assert.Equal("original-audio", await File.ReadAllTextAsync(Path.Join(replaced ? displaced : bookDirectory, "Book.m4b")));
+    }
+
+    [Fact]
+    public async Task ScanAsync_FileReplacedAfterDiscovery_DoesNotClaimReplacement()
+    {
+        var root = FileService.GetTempDirectory("scan-service-file-snapshot-race");
+        var original = await FileService.GetFileAsync(root, "Requested Book.m4b", "original-audio");
+        var displaced = Path.Join(root, "original.displaced");
+        await _applicationSettingsRepository.SaveAsync(new ApplicationSettingsBuilder()
+            .WithOutputPath(FileService.GetTempPath()).Build());
+        var authorization = await _provider.GetRequiredService<IScanPathAuthorizationService>()
+            .AuthorizeAsync(root);
+        Assert.True(authorization.IsAuthorized, authorization.Error);
+        var identity = Assert.IsType<PathIdentitySnapshot>(authorization.Identity);
+        var checks = 0;
+        var authorizer = new Mock<IScanPathAuthorizationService>(MockBehavior.Strict);
+        authorizer.Setup(service => service.AuthorizeAsync(root, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() =>
+            {
+                if (++checks == 2)
+                {
+                    File.Move(original, displaced);
+                    File.WriteAllText(original, "replacement-audio");
+                }
+                return authorization;
+            });
+        Init(builder => builder.WithSingleton(authorizer.Object));
+        var audiobook = await _audiobookRepository.AddAsync(new AudiobookBuilder()
+            .WithTitle("Requested Book").WithBasePath(root).Build());
+
+        var result = await _provider.GetRequiredService<IAudiobookScanService>().ScanAsync(
+            new AudiobookScanCommand(audiobook.Id, root, identity));
+        Assert.Equal(0, result.CreatedCount);
+        Assert.Empty(await _audiobookFileRepository.GetByAudiobookIdAsync(audiobook.Id));
+        Assert.Equal("original-audio", await File.ReadAllTextAsync(displaced));
+        Assert.Equal("replacement-audio", await File.ReadAllTextAsync(original));
+    }
+
     [Fact]
     public async Task ScanAsync_StableIdentifierBoundary_DoesNotClaimOutsideExactTitleFile()
     {
@@ -32,6 +198,8 @@ public sealed class AudiobookScanServiceTests : BaseTests
             await _audiobookFileRepository.GetByAudiobookIdAsync(audiobook.Id));
         Assert.Equal(inside, tracked.Path);
         Assert.DoesNotContain(outside, result.AttributedFiles);
+        Assert.Equal(identifierDirectory, result.BasePath);
+        Assert.Equal(identifierDirectory, (await _audiobookRepository.GetByIdSnapshotAsync(audiobook.Id))!.BasePath);
         Assert.Contains(result.Diagnostics, diagnostic =>
             diagnostic.Code == "OutsideStableIdentifierBoundary"
             && diagnostic.Path == outside);
@@ -253,15 +421,12 @@ public sealed class AudiobookScanServiceTests : BaseTests
         {
             var claimed = Assert.Single(tracked);
             Assert.Equal("original-generation", claimed.Format);
-            var physicalIdentityProperty = Assert.IsAssignableFrom<System.Reflection.PropertyInfo>(
-                typeof(AudiobookFile).GetProperty("PhysicalObjectIdentity"));
-            Assert.False(string.IsNullOrWhiteSpace(
-                Assert.IsType<string>(physicalIdentityProperty.GetValue(claimed))));
+            Assert.Null(claimed.PhysicalObjectIdentity);
         }
     }
 
     [Fact]
-    public async Task ScanAsync_TrackedPathReplaced_ReconcilesPhysicalGeneration()
+    public async Task ScanAsync_TrackedPathReplaced_PreservesPathOwnershipWithoutPhysicalBackfill()
     {
         var root = FileService.GetTempDirectory("scan-service-tracked-replacement");
         var candidate = await FileService.GetFileAsync(
@@ -278,8 +443,7 @@ public sealed class AudiobookScanServiceTests : BaseTests
         Assert.Equal(1, initialResult.CreatedCount);
         var original = Assert.Single(
             await _audiobookFileRepository.GetByAudiobookIdAsync(audiobook.Id));
-        Assert.False(string.IsNullOrWhiteSpace(original.PhysicalObjectIdentity));
-        var originalIdentity = original.PhysicalObjectIdentity;
+        Assert.Null(original.PhysicalObjectIdentity);
         var displaced = Path.Join(
             Path.GetDirectoryName(root)!,
             $"original-generation-{Guid.NewGuid():N}.m4b");
@@ -291,11 +455,11 @@ public sealed class AudiobookScanServiceTests : BaseTests
         var replacement = Assert.Single(
             await _audiobookFileRepository.GetByAudiobookIdAsync(audiobook.Id));
         Assert.Equal(original.Id, replacement.Id);
-        Assert.NotEqual(originalIdentity, replacement.PhysicalObjectIdentity);
+        Assert.Null(replacement.PhysicalObjectIdentity);
         Assert.Equal(candidate, replacement.Path);
         Assert.Equal(0, replacementResult.CreatedCount);
         Assert.Empty(replacementResult.RemovedFiles);
-        Assert.Contains(
+        Assert.DoesNotContain(
             replacementResult.Diagnostics,
             diagnostic => diagnostic.Code == "TrackedFileGenerationReplaced");
     }
@@ -319,7 +483,13 @@ public sealed class AudiobookScanServiceTests : BaseTests
         Assert.Equal(1, initialResult.CreatedCount);
         var original = Assert.Single(
             await _audiobookFileRepository.GetByAudiobookIdAsync(audiobook.Id));
-        var preferredIdentity = Assert.IsType<string>(original.PhysicalObjectIdentity);
+        Assert.Null(original.PhysicalObjectIdentity);
+        string preferredIdentity;
+        using (var lease = PinnedAudiobookFileRegistrationLease.Open(
+            Path.Join(root, "Requested Book.m4b")))
+        {
+            preferredIdentity = lease.PhysicalObjectIdentity;
+        }
         Assert.StartsWith("linux-generation:", preferredIdentity, StringComparison.Ordinal);
         var mergedV1AugmentedIdentity =
             LinuxIdentityTestHelper.ToMergedV1AugmentedIdentity(preferredIdentity);
@@ -565,8 +735,7 @@ public sealed class AudiobookScanServiceTests : BaseTests
                 .ScanAsync(new AudiobookScanCommand(
                     audiobook.Id,
                     root,
-                    identity,
-                    physicalIdentity)));
+                    identity)));
 
         Assert.Contains("root changed", exception.Message);
         Assert.Empty(
@@ -577,7 +746,7 @@ public sealed class AudiobookScanServiceTests : BaseTests
     }
 
     [Fact]
-    public async Task ScanAsync_PhysicalAuthorityChangesDuringDiscovery_DoesNotMutate()
+    public async Task ScanAsync_PersistedPhysicalAuthorityChanges_DoesNotBlockCurrentPathScan()
     {
         var root = FileService.GetTempDirectory("scan-service-physical-authority-race");
         _ = await FileService.GetFileAsync(root, "Physical Race Book.m4b", "audio");
@@ -600,13 +769,9 @@ public sealed class AudiobookScanServiceTests : BaseTests
         };
         var authorization = new Mock<IScanPathAuthorizationService>(
             MockBehavior.Strict);
-        authorization.SetupSequence(service => service.AuthorizeAsync(
+        authorization.Setup(service => service.AuthorizeAsync(
                 root,
                 It.IsAny<CancellationToken>()))
-            .ReturnsAsync(ScanPathAuthorizationResult.Authorized(
-                root,
-                identity,
-                originalPhysical))
             .ReturnsAsync(ScanPathAuthorizationResult.Authorized(
                 root,
                 identity,
@@ -618,20 +783,18 @@ public sealed class AudiobookScanServiceTests : BaseTests
                 .WithTitle("Physical Race Book")
                 .Build());
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            _provider.GetRequiredService<IAudiobookScanService>()
-                .ScanAsync(new AudiobookScanCommand(
-                    audiobook.Id,
-                    root,
-                    identity,
-                    originalPhysical)));
+        var result = await _provider.GetRequiredService<IAudiobookScanService>()
+            .ScanAsync(new AudiobookScanCommand(
+                audiobook.Id,
+                root,
+                identity));
 
-        Assert.Contains("physical", exception.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Empty(
+        Assert.Single(result.AttributedFiles);
+        Assert.Single(
             await _audiobookFileRepository.GetByAudiobookIdAsync(audiobook.Id));
         var persisted = Assert.IsType<Audiobook>(
             await _audiobookRepository.GetByIdSnapshotAsync(audiobook.Id));
-        Assert.Null(persisted.BasePath);
+        Assert.Equal(root, persisted.BasePath);
     }
 
     [Fact]
@@ -715,8 +878,7 @@ public sealed class AudiobookScanServiceTests : BaseTests
             .ScanAsync(new AudiobookScanCommand(
                 audiobook.Id,
                 root,
-                pathIdentity,
-                physicalIdentity));
+                pathIdentity));
 
         Assert.False(result.IsComplete);
         Assert.False(result.ReconciliationPerformed);
@@ -730,7 +892,182 @@ public sealed class AudiobookScanServiceTests : BaseTests
     }
 
     [Fact]
-    public async Task ScanAsync_NewClaimFails_WithOnlyMissingLegacyRow_RollsBackBasePath()
+    public async Task ScanAsync_ExistingBookDirectoryWithNestedAudio_PreservesPlacement()
+    {
+        var root = FileService.GetTempDirectory("scan-service-nested-placement");
+        var bookDirectory = Path.Join(root, "Author", "Book");
+        var nested = Path.Join(bookDirectory, "Chapters B012345678", "MP3");
+        Directory.CreateDirectory(nested);
+        var path = await FileService.GetFileAsync(nested, "Book.m4b", "audio");
+        var seed = new AudiobookBuilder()
+            .WithTitle("Book").WithAuthor("Author").WithBasePath(bookDirectory).Build();
+        seed.Asin = "B012345678";
+        var audiobook = await _audiobookRepository.AddAsync(seed);
+
+        var result = await ScanAsync(audiobook, root);
+        Assert.Equal(bookDirectory, result.BasePath);
+        Assert.Equal(bookDirectory, result.Audiobook.BasePath);
+        Assert.Contains(result.Diagnostics, item => item.Code == "ExistingBasePathPreserved");
+        Assert.Equal(path, Assert.Single(await _audiobookFileRepository.GetByAudiobookIdAsync(audiobook.Id)).Path);
+    }
+
+    [Fact]
+    public async Task ScanAsync_MissingPlacementWithTrackedFiles_RecoversOnlyConsistentDirectory()
+    {
+        var root = FileService.GetTempDirectory("scan-legacy-placement");
+        var bookDirectory = Path.Join(root, "Author", "Legacy Book");
+        Directory.CreateDirectory(bookDirectory);
+        var path = await FileService.GetFileAsync(bookDirectory, "Legacy Book.m4b", "audio");
+        var audiobook = await _audiobookRepository.AddAsync(new AudiobookBuilder()
+            .WithTitle("Legacy Book").WithAuthor("Author").Build());
+        await _audiobookFileRepository.AddAsync(new AudiobookFileBuilder()
+            .WithAudiobook(audiobook).WithPath(path).Build());
+        var result = await ScanAsync(audiobook, root);
+        Assert.Equal(bookDirectory, result.BasePath);
+        Assert.Equal(bookDirectory, (await _audiobookRepository.GetByIdSnapshotAsync(audiobook.Id))!.BasePath);
+        Assert.Equal(path, Assert.Single(await _audiobookFileRepository.GetByAudiobookIdAsync(audiobook.Id)).Path);
+    }
+
+    [Fact]
+    public async Task ScanAsync_MissingPlacementWithConflictingTrackedFile_DoesNotInitialize()
+    {
+        var root = FileService.GetTempDirectory("scan-legacy-conflict");
+        var bookDirectory = Path.Join(root, "Author", "Legacy Book B012345678");
+        Directory.CreateDirectory(bookDirectory);
+        _ = await FileService.GetFileAsync(bookDirectory, "Legacy Book.m4b", "audio");
+        var other = FileService.GetTempDirectory("scan-legacy-outside");
+        var oldPath = await FileService.GetFileAsync(other, "Original.m4b", "original");
+        var seed = new AudiobookBuilder().WithTitle("Legacy Book").WithAuthor("Author").Build();
+        seed.Asin = "B012345678";
+        var audiobook = await _audiobookRepository.AddAsync(seed);
+        await _audiobookFileRepository.AddAsync(new AudiobookFileBuilder()
+            .WithAudiobook(audiobook).WithPath(oldPath).Build());
+
+        var result = await ScanAsync(audiobook, root);
+        Assert.Null(result.BasePath);
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == "LegacyPlacementRepairRequired");
+        Assert.Null((await _audiobookRepository.GetByIdSnapshotAsync(audiobook.Id))!.BasePath);
+        Assert.Equal(oldPath, Assert.Single(await _audiobookFileRepository.GetByAudiobookIdAsync(audiobook.Id)).Path);
+        Assert.Equal("original", await File.ReadAllTextAsync(oldPath));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ScanAsync_CancelledClaim_PreservesPlacementOnlyWhenClaimCommitted(bool committed)
+    {
+        var root = FileService.GetTempDirectory("scan-cancelled-placement");
+        var directory = Path.Join(root, "Author", "New Book");
+        Directory.CreateDirectory(directory);
+        var path = await FileService.GetFileAsync(directory, "New Book.m4b", "audio");
+        using var cancellation = new CancellationTokenSource();
+        var fileService = new Mock<IAudiobookFileService>(MockBehavior.Strict);
+        fileService.Setup(service => service.ClaimScannedFileWithInitialPlacementAsync(
+                It.IsAny<Audiobook>(), It.IsAny<IAudiobookFileRegistrationLease>(),
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns(async (Audiobook owner, IAudiobookFileRegistrationLease lease, string planned, string _, CancellationToken _) =>
+            {
+                Assert.Null((await _audiobookRepository.GetByIdSnapshotAsync(owner.Id))!.BasePath);
+                if (committed)
+                {
+                    // Model the single transaction's successful outcome before
+                    // cancellation is observed by the caller.
+                    var trackedOwner = (await _audiobookRepository.GetByIdAsync(owner.Id))!;
+                    await _audiobookFileRepository.AddAsync(new AudiobookFileBuilder()
+                        .WithAudiobook(trackedOwner).WithPath(lease.PublicPath).Build());
+                    Assert.True(await _audiobookRepository.TryUpdateBasePathAsync(owner.Id, null, planned));
+                }
+                cancellation.Cancel();
+                throw new OperationCanceledException(cancellation.Token);
+            });
+        _services.AddSingleton(fileService.Object);
+        Init();
+        var audiobook = await _audiobookRepository.AddAsync(new AudiobookBuilder()
+            .WithTitle("New Book").WithAuthor("Author").Build());
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            ScanAsync(audiobook, root, cancellationToken: cancellation.Token));
+        Assert.Equal(committed ? directory : null,
+            (await _audiobookRepository.GetByIdSnapshotAsync(audiobook.Id))!.BasePath);
+        var files = await _audiobookFileRepository.GetByAudiobookIdAsync(audiobook.Id);
+        if (committed) Assert.Equal(path, Assert.Single(files).Path);
+        else Assert.Empty(files);
+        Assert.Equal("audio", await File.ReadAllTextAsync(path));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task ScanAsync_InitialClaimTransactionFails_RetryCommitsOwnershipAndPlacementTogether(int count)
+    {
+        await InitWithSqliteDatabaseAsync();
+        var root = FileService.GetTempDirectory("atomic-scan-claim");
+        var directory = Path.Join(root, "Author", "New Book");
+        Directory.CreateDirectory(directory);
+        var path = await FileService.GetFileAsync(directory, "New Book.m4b", "audio");
+        var paths = new List<string> { path };
+        if (count == 2)
+            paths.Add(await FileService.GetFileAsync(directory, "New Book 02.m4b", "second audio"));
+        var audiobook = await _audiobookRepository.AddAsync(new AudiobookBuilder()
+            .WithTitle("New Book").WithAuthor("Author").Build());
+        var factory = _provider.GetRequiredService<IDbContextFactory<ListenArrDbContext>>();
+        await using (var db = await factory.CreateDbContextAsync())
+            await db.Database.ExecuteSqlRawAsync(
+                "CREATE TRIGGER reject_initial_claim BEFORE INSERT ON AudiobookFiles BEGIN SELECT RAISE(ABORT, 'injected claim failure'); END;");
+
+        var failed = await ScanAsync(audiobook, root);
+        Assert.Null(failed.BasePath);
+        Assert.Contains(failed.Diagnostics, diagnostic => diagnostic.Code == "InitialPlacementNotCommitted");
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            Assert.Null((await db.Audiobooks.AsNoTracking().SingleAsync(b => b.Id == audiobook.Id)).BasePath);
+            Assert.Empty(await db.AudiobookFiles.AsNoTracking().Where(f => f.AudiobookId == audiobook.Id).ToListAsync());
+            await db.Database.ExecuteSqlRawAsync("DROP TRIGGER reject_initial_claim;");
+        }
+        // The scan worker creates a new DI scope for each job. Retry with
+        // fresh services rather than reusing the failed request's EF context.
+        using var retryScope = _provider.CreateScope();
+        var authorization = await retryScope.ServiceProvider.GetRequiredService<IScanPathAuthorizationService>()
+            .AuthorizeAsync(root);
+        Assert.True(authorization.IsAuthorized, authorization.Error);
+        var retried = await retryScope.ServiceProvider.GetRequiredService<IAudiobookScanService>()
+            .ScanAsync(new AudiobookScanCommand(audiobook.Id, root, authorization.Identity!.Value));
+        Assert.Equal(directory, retried.BasePath);
+        await using var verification = await factory.CreateDbContextAsync();
+        Assert.Equal(directory, (await verification.Audiobooks.AsNoTracking().SingleAsync(b => b.Id == audiobook.Id)).BasePath);
+        Assert.Equal(paths.OrderBy(p => p), (await verification.AudiobookFiles.AsNoTracking()
+            .Where(f => f.AudiobookId == audiobook.Id).Select(f => f.Path).ToListAsync()).OrderBy(p => p));
+        Assert.Equal("audio", await File.ReadAllTextAsync(path));
+    }
+
+    [Fact]
+    public async Task ScanAsync_FirstCandidateClaimRejected_CanCommitLaterCandidateInSameScan()
+    {
+        await InitWithSqliteDatabaseAsync();
+        var root = FileService.GetTempDirectory("atomic-scan-next-candidate");
+        var directory = Path.Join(root, "Author", "New Book");
+        Directory.CreateDirectory(directory);
+        var rejected = await FileService.GetFileAsync(directory, "01.m4b", "first");
+        var accepted = await FileService.GetFileAsync(directory, "02.m4b", "second");
+        var audiobook = await _audiobookRepository.AddAsync(new AudiobookBuilder()
+            .WithTitle("New Book").WithAuthor("Author").Build());
+        var factory = _provider.GetRequiredService<IDbContextFactory<ListenArrDbContext>>();
+        await using (var db = await factory.CreateDbContextAsync())
+            await db.Database.ExecuteSqlRawAsync(
+                "CREATE TRIGGER reject_first_claim BEFORE INSERT ON AudiobookFiles WHEN NEW.Path LIKE '%01.m4b' BEGIN SELECT RAISE(ABORT, 'injected candidate failure'); END;");
+        var result = await ScanAsync(audiobook, root);
+        Assert.Contains(rejected, result.AttributedFiles);
+        Assert.Contains(accepted, result.AttributedFiles);
+        Assert.Equal(directory, result.BasePath);
+        await using var verification = await factory.CreateDbContextAsync();
+        Assert.Equal(directory, (await verification.Audiobooks.AsNoTracking().SingleAsync(b => b.Id == audiobook.Id)).BasePath);
+        Assert.Equal(accepted, Assert.Single(await verification.AudiobookFiles.AsNoTracking()
+            .Where(f => f.AudiobookId == audiobook.Id).ToListAsync()).Path);
+        Assert.Equal("first", await File.ReadAllTextAsync(rejected));
+        Assert.Equal("second", await File.ReadAllTextAsync(accepted));
+    }
+
+    [Fact]
+    public async Task ScanAsync_NewClaimFails_WithOnlyMissingLegacyRow_DoesNotCommitBasePath()
     {
         var root = FileService.GetTempDirectory(
             "scan-service-failed-claim-basepath");
@@ -742,10 +1079,11 @@ public sealed class AudiobookScanServiceTests : BaseTests
             "audio");
         var fileService = new Mock<IAudiobookFileService>(
             MockBehavior.Strict);
-        fileService.Setup(service => service.EnsureAudiobookFileAsync(
+        fileService.Setup(service => service.ClaimScannedFileWithInitialPlacementAsync(
                 It.IsAny<Audiobook>(),
                 It.IsAny<IAudiobookFileRegistrationLease>(),
-                It.IsAny<string?>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
         _services.AddSingleton(fileService.Object);
@@ -754,24 +1092,25 @@ public sealed class AudiobookScanServiceTests : BaseTests
             new AudiobookBuilder()
                 .WithTitle("New Book")
                 .WithAuthor("Author")
-                .WithBasePath(root)
                 .Build());
         await _audiobookFileRepository.AddAsync(
             new AudiobookFileBuilder()
                 .WithAudiobook(audiobook)
-                .WithPath(Path.Join(root, "Legacy", "missing.m4b"))
+                .WithPath(Path.Join(bookDirectory, "missing.m4b"))
                 .Build());
 
         var result = await ScanAsync(audiobook, root);
 
-        Assert.Equal(root, result.Audiobook.BasePath);
-        Assert.Equal(root, result.BasePath);
+        Assert.Null(result.Audiobook.BasePath);
+        Assert.Null(result.BasePath);
+        Assert.Null((await _audiobookRepository.GetByIdSnapshotAsync(audiobook.Id))!.BasePath);
         Assert.Contains(result.Diagnostics, diagnostic =>
-            diagnostic.Code == "BasePathRolledBack");
-        fileService.Verify(service => service.EnsureAudiobookFileAsync(
+            diagnostic.Code == "InitialPlacementNotCommitted");
+        fileService.Verify(service => service.ClaimScannedFileWithInitialPlacementAsync(
             It.Is<Audiobook>(candidate => candidate.Id == audiobook.Id),
             It.IsAny<IAudiobookFileRegistrationLease>(),
-            It.IsAny<string?>(),
+            It.IsAny<string>(),
+            It.IsAny<string>(),
             It.IsAny<CancellationToken>()), Times.Once);
     }
 
@@ -897,7 +1236,7 @@ public sealed class AudiobookScanServiceTests : BaseTests
     }
 
     [LinuxFact]
-    public async Task ScanAsync_PinnedPathOnly_ClaimsVisiblePathAndStagesMissingConfirmation()
+    public async Task ScanAsync_PinnedPathOnly_ClaimsVisiblePathAndReconcilesMissingPath()
     {
         var root = FileService.GetTempDirectory("scan-service-limited-storage");
         var bookDirectory = Path.Join(root, "Author", "Book");
@@ -948,29 +1287,25 @@ public sealed class AudiobookScanServiceTests : BaseTests
             .ScanAsync(new AudiobookScanCommand(
                 audiobook.Id,
                 root,
-                pathIdentity,
-                physicalIdentity));
+                pathIdentity));
 
         var tracked = await _audiobookFileRepository.GetByAudiobookIdAsync(audiobook.Id);
-        Assert.Contains(tracked, file => file.Id == missing.Id);
+        Assert.DoesNotContain(tracked, file => file.Id == missing.Id);
         var visible = Assert.Single(tracked, file => file.Path == visiblePath);
         Assert.Null(visible.PhysicalObjectIdentity);
-        Assert.False(result.ReconciliationPerformed);
-        Assert.Empty(result.RemovedFiles);
-        Assert.Contains(result.Diagnostics, diagnostic =>
-            diagnostic.Code == "WeakStorageMissingFilesRequireConfirmation");
-        var pending = Assert.Single(await _provider
+        Assert.True(result.ReconciliationPerformed);
+        Assert.Contains(result.RemovedFiles, file => file.Id == missing.Id);
+        Assert.DoesNotContain(result.Diagnostics, diagnostic =>
+            diagnostic.Code == "WeakStorageMissingFilesRequireConfirmation"
+            || diagnostic.Code == "MetadataEnrichmentSkippedLimitedStorage");
+        Assert.Empty(await _provider
             .GetRequiredService<IWeakStorageScanCandidateStore>()
             .GetPendingAsync(audiobook.Id));
-        Assert.Equal(missing.Id, pending.AudiobookFileId);
-        Assert.Equal(missingPath, pending.ExpectedResolvedPath);
-        Assert.Contains(result.Diagnostics, diagnostic =>
-            diagnostic.Code == "MetadataEnrichmentSkippedLimitedStorage");
         authorization.VerifyAll();
     }
 
     [Fact]
-    public async Task RegisterExistingFileAsync_DurableStorage_ClaimsPhysicalGenerationInPlace()
+    public async Task RegisterExistingFileAsync_DurableStorage_ClaimsPathWithoutPhysicalAuthority()
     {
         var root = FileService.GetTempDirectory("register-existing-durable-root");
         var bookDirectory = Path.Join(root, "Author", "Book");
@@ -1005,7 +1340,7 @@ public sealed class AudiobookScanServiceTests : BaseTests
         var tracked = Assert.Single(
             await _audiobookFileRepository.GetByAudiobookIdAsync(audiobook.Id));
         Assert.Equal(filePath, tracked.Path);
-        Assert.False(string.IsNullOrWhiteSpace(tracked.PhysicalObjectIdentity));
+        Assert.Null(tracked.PhysicalObjectIdentity);
         Assert.Equal("manual-import", tracked.Source);
     }
 
@@ -1331,8 +1666,7 @@ public sealed class AudiobookScanServiceTests : BaseTests
             .ScanAsync(new AudiobookScanCommand(
                 audiobook.Id,
                 root,
-                pathIdentity,
-                physicalIdentity));
+                pathIdentity));
 
         Assert.Contains(candidate, result.AttributedFiles);
         Assert.Equal(0, result.CreatedCount);
@@ -1402,8 +1736,7 @@ public sealed class AudiobookScanServiceTests : BaseTests
             .ScanAsync(new AudiobookScanCommand(
                 audiobook.Id,
                 root,
-                pathIdentity,
-                physicalIdentity));
+                pathIdentity));
 
         Assert.Contains(candidate, result.AttributedFiles);
         Assert.Equal(0, result.CreatedCount);
@@ -1519,7 +1852,8 @@ public sealed class AudiobookScanServiceTests : BaseTests
     private async Task<AudiobookScanResult> ScanAsync(
         Audiobook audiobook,
         string scanRoot,
-        bool isAuthoritativeScope = true)
+        bool isAuthoritativeScope = true,
+        CancellationToken cancellationToken = default)
     {
         var hostSemantics = FileSystemPathSemantics.CurrentHostDefault;
         await AddAuthorizedRootAsync(
@@ -1546,7 +1880,6 @@ public sealed class AudiobookScanServiceTests : BaseTests
                 audiobook.Id,
                 scanRoot,
                 pathIdentity,
-                physicalIdentity,
-                IsAuthoritativeScope: isAuthoritativeScope));
+                IsAuthoritativeScope: isAuthoritativeScope), cancellationToken);
     }
 }

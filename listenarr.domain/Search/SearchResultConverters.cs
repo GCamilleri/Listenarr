@@ -58,6 +58,8 @@ namespace Listenarr.Domain.Search
             return new MetadataSearchResult
             {
                 Id = result.Id,
+                IdentityEvidence = result.IdentityEvidence,
+                LanguageOrigin = result.LanguageOrigin,
                 Title = result.Title,
                 Artist = result.Artist,
                 Album = result.Album,
@@ -67,8 +69,6 @@ namespace Listenarr.Domain.Search
                 PublishedDate = result.PublishedDate,
                 Format = result.Format,
                 Score = result.Score,
-                MatchScore = result.MatchScore,
-                MatchReasons = result.MatchReasons,
                 Description = result.Description,
                 Subtitle = result.Subtitle,
                 Publisher = result.Publisher,
@@ -91,6 +91,8 @@ namespace Listenarr.Domain.Search
             return new SearchResult
             {
                 Id = result.Id,
+                IdentityEvidence = result.IdentityEvidence,
+                LanguageOrigin = NormalizeLanguage(result.Language) != null ? result.LanguageOrigin : IdentityEvidenceOrigin.ReleaseNameDerived,
                 Title = result.Title,
                 Artist = result.Artist,
                 Album = result.Album,
@@ -129,6 +131,9 @@ namespace Listenarr.Domain.Search
             return new IndexerSearchResult
             {
                 Id = result.Id,
+                IdentityEvidence = result.IdentityEvidence,
+                LanguageOrigin = result.LanguageOrigin,
+                Language = NormalizeLanguage(result.Language),
                 Title = result.Title,
                 Artist = result.Artist,
                 Album = result.Album,
@@ -207,6 +212,8 @@ namespace Listenarr.Domain.Search
             return new SearchResult
             {
                 Id = result.Id,
+                IdentityEvidence = result.IdentityEvidence,
+                LanguageOrigin = result.LanguageOrigin,
                 Title = result.Title,
                 Artist = result.Artist,
                 Album = result.Album,
@@ -216,8 +223,6 @@ namespace Listenarr.Domain.Search
                 PublishedDate = result.PublishedDate,
                 Format = result.Format,
                 Score = result.Score,
-                MatchScore = result.MatchScore,
-                MatchReasons = result.MatchReasons,
                 // Metadata properties
                 Description = result.Description,
                 Subtitle = result.Subtitle,
@@ -272,9 +277,7 @@ namespace Listenarr.Domain.Search
                 result.MetadataSource,
                 result.Source,
                 result.SourceLink,
-                result.Score,
-                result.MatchScore,
-                result.MatchReasons
+                result.Score
             };
         }
 

@@ -6,14 +6,14 @@ public static class FileMutationProtocol
 {
     public const int MarkerlessDatabaseState = 1;
     public const int ParentGenerationMarkerlessDatabaseState = 2;
-    public const int Current = ParentGenerationMarkerlessDatabaseState;
+    public const int OperationEvidence = 3;
+    public const int Current = OperationEvidence;
 
     /// <summary>
-    /// An owned move on storage whose physical identities are not stable. Recovery is decided
-    /// by path, length and content hash; the identity columns hold <see cref="ContentProofIdentity"/>.
+    /// The identity that the fork's 1.4.x releases stored for organize moves on FUSE storage,
+    /// under protocol 3 as they numbered it. Path, length and hash are the evidence in those rows.
     /// </summary>
-    public const int VerifiedCopy = 3;
-    public const string ContentProofIdentity = "content-proof";
+    public const string ForkContentProofIdentity = "content-proof";
 
     public static bool IsCurrent(int version) => version == Current;
 }
@@ -44,7 +44,46 @@ public enum FileMutationJournalState
     SourceDeleted,
     Completed,
     OwnerMetadataReconciled,
-    NeedsAttention
+    NeedsAttention,
+    RollbackAuthorized,
+    RolledBack,
+    CompletedSourceRetained
+}
+
+public static class FileMutationJournalLifecycle
+{
+    public static bool IsRegistrationPublicationTerminal(
+        FileMutationJournalState state) =>
+        state is FileMutationJournalState.Completed
+            or FileMutationJournalState.CompletedSourceRetained
+            or FileMutationJournalState.RolledBack
+            or FileMutationJournalState.NeedsAttention;
+
+    public static bool IsRegistrationPublicationRecoverable(
+        FileMutationJournalState state) =>
+        state is FileMutationJournalState.Planned
+            or FileMutationJournalState.TargetIdentityPersisted
+            or FileMutationJournalState.TargetVerified
+            or FileMutationJournalState.RegistrationCommitted
+            or FileMutationJournalState.SourceDeletionAuthorized
+            or FileMutationJournalState.SourceDeleted
+            or FileMutationJournalState.RollbackAuthorized;
+
+    public static bool RequiresOperatorAttention(
+        FileMutationJournalState state) =>
+        state == FileMutationJournalState.NeedsAttention;
+
+    public static bool MayRetireSource(FileMutationJournalState state) =>
+        state is FileMutationJournalState.RegistrationCommitted
+            or FileMutationJournalState.SourceDeletionAuthorized
+            or FileMutationJournalState.SourceDeleted
+            or FileMutationJournalState.Completed;
+
+    public static bool ClearsRegistrationRecoveryBoundary(
+        FileMutationJournalState state) =>
+        state is FileMutationJournalState.Completed
+            or FileMutationJournalState.CompletedSourceRetained
+            or FileMutationJournalState.RolledBack;
 }
 
 /// <summary>
@@ -61,6 +100,10 @@ public sealed class FileMutationJournal
     public string SourcePath { get; set; } = string.Empty;
     [Required, MaxLength(4096)]
     public string DestinationPath { get; set; } = string.Empty;
+    // Legacy diagnostic columns remain readable for compatibility, but v3
+    // operation-evidence rows do not require or derive authority from them.
+    // Empty is the persisted sentinel for "not observed" so the released SQLite
+    // schema can remain unchanged without a non-transactional table rebuild.
     [Required, MaxLength(512)]
     public string SourceParentDirectoryObjectIdentity { get; set; } = string.Empty;
     [Required, MaxLength(512)]

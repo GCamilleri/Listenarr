@@ -15,160 +15,163 @@ namespace Listenarr.Api.Features.Downloads;
 public partial class ManualImportController
 {
     /// <summary>
-    /// Per-batch, lazily populated library state the destination guards need. Both queries
-    /// are whole-table reads, so neither runs unless a guard actually reaches for it.
+    /// Library state the destination guards need, as it was before the batch published
+    /// anything. Loaded on first use, because most imports trip neither guard.
     /// </summary>
-    private sealed class ManualImportGuardContext
+    private sealed class ManualImportGuardContext(
+        IAudiobookRepository audiobookRepository,
+        IAudiobookFileRepository fileRepository,
+        IFileSystem fileSystem,
+        bool allowMergeIntoExistingAudiobook)
     {
-        private readonly Dictionary<int, IReadOnlyList<string?>> _trackedFilePathsByAudiobook = [];
-        private IReadOnlyCollection<string?>? _otherAudiobookManagedPaths;
-        private int? _otherManagedPathsAudiobookId;
+        private readonly Dictionary<int, IReadOnlyList<string>> _presentFilesByAudiobook = [];
+        private readonly Dictionary<int, IReadOnlyCollection<string>> _otherPathsByAudiobook = [];
 
-        public async Task<IReadOnlyList<string?>> GetTrackedFilePathsAsync(
-            IAudiobookFileRepository repository,
+        public bool AllowMergeIntoExistingAudiobook { get; } = allowMergeIntoExistingAudiobook;
+
+        /// <summary>
+        /// The audiobook's files that are still on disk. A book whose files are gone has
+        /// nothing to mix with, and re-importing it is how its owner gets them back.
+        /// </summary>
+        public async Task<IReadOnlyList<string>> GetPresentFilesAsync(
             int audiobookId,
             CancellationToken cancellationToken)
         {
-            if (_trackedFilePathsByAudiobook.TryGetValue(audiobookId, out var cached))
+            if (!_presentFilesByAudiobook.TryGetValue(audiobookId, out var paths))
             {
-                return cached;
+                var files = await fileRepository.GetByAudiobookIdAsync(audiobookId, cancellationToken);
+                paths = files.Select(StoredPath).OfType<string>().Where(fileSystem.FileExists).ToList();
+                _presentFilesByAudiobook[audiobookId] = paths;
             }
 
-            var files = await repository.GetByAudiobookIdAsync(audiobookId, cancellationToken);
-            var paths = files
-                .Select(file => string.IsNullOrWhiteSpace(file.CanonicalPath)
-                    ? file.Path
-                    : file.CanonicalPath)
-                .Where(path => !string.IsNullOrWhiteSpace(path))
-                .ToList();
-            _trackedFilePathsByAudiobook[audiobookId] = paths;
             return paths;
         }
 
-        public async Task<IReadOnlyCollection<string?>> GetOtherAudiobookManagedPathsAsync(
-            IAudiobookRepository audiobookRepository,
-            IAudiobookFileRepository fileRepository,
+        public async Task<IReadOnlyCollection<string>> GetOtherAudiobookPathsAsync(
             int audiobookId,
             CancellationToken cancellationToken)
         {
-            if (_otherAudiobookManagedPaths != null
-                && _otherManagedPathsAudiobookId == audiobookId)
+            if (!_otherPathsByAudiobook.TryGetValue(audiobookId, out var paths))
             {
-                return _otherAudiobookManagedPaths;
+                var audiobooks = await audiobookRepository.GetAllAsync();
+                var files = await fileRepository.GetAllAsync(cancellationToken);
+                paths = audiobooks
+                    .Where(other => other.Id != audiobookId)
+                    .Select(other => other.BasePath)
+                    .Concat(files.Where(file => file.AudiobookId != audiobookId).Select(StoredPath))
+                    .Where(path => !string.IsNullOrWhiteSpace(path))
+                    .Select(path => path!)
+                    .ToList();
+                _otherPathsByAudiobook[audiobookId] = paths;
             }
 
-            var audiobooks = await audiobookRepository.GetAllAsync();
-            cancellationToken.ThrowIfCancellationRequested();
-            var files = await fileRepository.GetAllAsync(cancellationToken);
-            var paths = audiobooks
-                .Where(candidate => candidate.Id != audiobookId)
-                .Select(candidate => candidate.BasePath)
-                .Concat(files
-                    .Where(file => file.AudiobookId != audiobookId)
-                    .Select(file => string.IsNullOrWhiteSpace(file.CanonicalPath)
-                        ? file.Path
-                        : file.CanonicalPath))
-                .Where(path => !string.IsNullOrWhiteSpace(path))
-                .ToList();
-            _otherAudiobookManagedPaths = paths;
-            _otherManagedPathsAudiobookId = audiobookId;
             return paths;
         }
-    }
 
-    private ManualImportResultDto ToPlanRefusalResult(
-        ManualImportPathPlan pathPlan,
-        Audiobook audiobook,
-        string? sourcePath)
-    {
-        _logger.LogWarning(
-            "Blocked manual import for audiobook {AudiobookId}: {Reason}",
-            audiobook.Id,
-            LogRedaction.SanitizeText(pathPlan.RefusalMessage));
-        return ManualImportResultDto.RefusalResult(
-            pathPlan.RefusalCode!,
-            pathPlan.RefusalMessage!,
-            sourcePath,
-            audiobook);
+        private static string? StoredPath(AudiobookFile file) =>
+            string.IsNullOrWhiteSpace(file.CanonicalPath) ? file.Path : file.CanonicalPath;
     }
 
     /// <summary>
-    /// The scan refuses to widen a BasePath or to repoint one that already has tracked files
-    /// somewhere unrelated. Manual import used to overwrite it with whatever the planner
-    /// produced, so the same rule applies here.
+    /// Refuses a file that would join an audiobook that already has files without showing
+    /// that it is the same book. Runs before anything is published.
     /// </summary>
-    private async Task<(string BasePath, string? WarningCode)> ApplyBasePathMonotonicityAsync(
-        ManualImportGuardContext guardContext,
-        Audiobook audiobook,
-        string plannedBasePath,
-        FileSystemPathSemantics semantics,
-        CancellationToken cancellationToken)
-    {
-        var trackedFilePaths = await guardContext.GetTrackedFilePathsAsync(
-            _audiobookFileRepository,
-            audiobook.Id,
-            cancellationToken);
-        var selection = AudiobookBasePathSelector.Select(
-            audiobook.BasePath,
-            plannedBasePath,
-            trackedFilePaths.Count,
-            semantics);
-        if (!selection.PreservedExisting
-            || string.IsNullOrWhiteSpace(selection.SelectedBasePath))
-        {
-            return (plannedBasePath, null);
-        }
-
-        _logger.LogWarning(
-            "Manual import kept audiobook {AudiobookId} BasePath {BasePath} instead of the planned {PlannedBasePath}: {Outcome}",
-            audiobook.Id,
-            LogRedaction.SanitizeFilePath(selection.SelectedBasePath),
-            LogRedaction.SanitizeFilePath(plannedBasePath),
-            selection.Outcome);
-        return (selection.SelectedBasePath!, "base_path_preserved");
-    }
-
     private async Task<ManualImportResultDto?> EvaluateMergeGuardAsync(
         ManualImportGuardContext guardContext,
         Audiobook audiobook,
-        string plannedBasePath,
-        FileSystemPathSemantics semantics,
-        bool allowMerge,
-        string? sourcePath,
+        AudioMetadata? metadata,
+        string sourcePath,
+        string destinationPath,
+        FileSystemPathSemantics destinationSemantics,
         CancellationToken cancellationToken)
     {
-        var trackedPaths = await guardContext.GetTrackedFilePathsAsync(
-            _audiobookFileRepository,
-            audiobook.Id,
-            cancellationToken);
-        var decision = ManualImportMergeGuard.Evaluate(
-            trackedPaths,
-            plannedBasePath,
-            semantics);
-        if (decision == ManualImportMergeDecision.Allowed)
+        var presentFiles = await guardContext.GetPresentFilesAsync(audiobook.Id, cancellationToken);
+        if (presentFiles.Count == 0
+            || presentFiles.Any(path => FileSystemPathIdentity.StoredPathMayIdentifySamePath(
+                path,
+                destinationPath,
+                destinationSemantics)))
         {
             return null;
         }
 
-        if (allowMerge)
+        if (guardContext.AllowMergeIntoExistingAudiobook)
         {
             _logger.LogInformation(
-                "Manual import is merging into audiobook {AudiobookId}, which already tracks {FileCount} file(s) outside {BasePath}, because the request opted in",
+                "Manual import adds {Path} to audiobook {AudiobookId}, which already has {FileCount} file(s), because the request allows it",
+                LogRedaction.SanitizeFilePath(sourcePath),
                 audiobook.Id,
-                trackedPaths.Count,
-                LogRedaction.SanitizeFilePath(plannedBasePath));
+                presentFiles.Count);
             return null;
         }
 
-        _logger.LogWarning(
-            "Blocked manual import into audiobook {AudiobookId}: it already tracks {FileCount} file(s) unrelated to {BasePath}",
-            audiobook.Id,
-            trackedPaths.Count,
-            LogRedaction.SanitizeFilePath(plannedBasePath));
-        return ManualImportResultDto.RefusalResult(
-            ManualImportMergeGuard.RefusalWarningCode,
-            ManualImportMergeGuard.RefusalMessage,
+        metadata ??= await _metadataService.ExtractFileMetadataAsync(sourcePath);
+        if (ManualImportMergeGuard.BelongsToAudiobook(audiobook, metadata, sourcePath))
+        {
+            return null;
+        }
+
+        return RefuseImport(
+            audiobook,
             sourcePath,
-            audiobook);
+            ManualImportMergeGuard.RefusalWarningCode,
+            ManualImportMergeGuard.RefusalMessage);
+    }
+
+    /// <summary>
+    /// Refuses to keep using a stored folder that holds other audiobooks as this book's
+    /// folder. A configured root is exempt: a flat library keeps its books there on purpose.
+    /// </summary>
+    private async Task<ManualImportResultDto?> EvaluateSharedFolderGuardAsync(
+        ManualImportGuardContext guardContext,
+        Audiobook audiobook,
+        string audiobookBasePath,
+        string sourcePath,
+        IEnumerable<RootFolder> rootFolders,
+        FileSystemPathSemantics semantics,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(audiobook.BasePath)
+            || string.IsNullOrWhiteSpace(audiobookBasePath)
+            || rootFolders.Any(root => FileSystemPathIdentity.StoredPathMayIdentifySamePath(
+                root.Path,
+                audiobookBasePath,
+                semantics)))
+        {
+            return null;
+        }
+
+        var otherPaths = await guardContext.GetOtherAudiobookPathsAsync(audiobook.Id, cancellationToken);
+        return ManualImportSharedFolderGuard.ContainsOtherAudiobookPaths(
+                audiobookBasePath,
+                otherPaths,
+                semantics)
+            ? RefuseImport(
+                audiobook,
+                sourcePath,
+                ManualImportSharedFolderGuard.RefusalWarningCode,
+                ManualImportSharedFolderGuard.RefusalMessage)
+            : null;
+    }
+
+    private ManualImportResultDto RefuseImport(
+        Audiobook audiobook,
+        string sourcePath,
+        string code,
+        string message)
+    {
+        _logger.LogWarning(
+            "Refused manual import of {Path} into audiobook {AudiobookId}: {Code}",
+            LogRedaction.SanitizeFilePath(sourcePath),
+            audiobook.Id,
+            code);
+        return new ManualImportResultDto
+        {
+            Success = false,
+            Error = message,
+            WarningCode = code,
+            SourcePath = sourcePath,
+            Audiobook = audiobook
+        };
     }
 }

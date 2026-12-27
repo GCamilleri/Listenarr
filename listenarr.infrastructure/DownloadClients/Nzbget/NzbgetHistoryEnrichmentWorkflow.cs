@@ -24,7 +24,8 @@ namespace Listenarr.Infrastructure.DownloadClients.Nzbget
     internal sealed class NzbgetHistoryEnrichmentWorkflow(
         NzbgetHistoryReader historyReader,
         ILogger logger,
-        TimeProvider timeProvider)
+        TimeProvider timeProvider,
+        NzbgetFailedHistoryWarningTracker failedHistoryWarningTracker)
     {
         private const long SlowHistoryThresholdMilliseconds = 2_000;
         private const string QueueSurface = "GetQueueAsync";
@@ -78,7 +79,7 @@ namespace Listenarr.Infrastructure.DownloadClients.Nzbget
 
             try
             {
-                var history = await ReadHistoryWithMeasurementAsync(client, QueueSurface, cancellationToken);
+                var history = await ReadHistoryWithMeasurementAsync(client, QueueSurface, cancellationToken, requireCompleteSnapshot: !isMonitorPoll);
                 AppendHistory(
                     client,
                     QueueSurface,
@@ -86,15 +87,16 @@ namespace Listenarr.Infrastructure.DownloadClients.Nzbget
                     activeIdentities,
                     history,
                     cancellationToken,
-                    entry => TryMergeOrAppendQueueItem(client, entry, activeIdentities, items));
+                    entry => TryMergeOrAppendQueueItem(client, entry, activeIdentities, items, failOnUnreadableEntry: !isMonitorPoll),
+                    monitoredIdSet);
             }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
             {
+                // History is required past the early return above. A full poll drives
+                // orphan cleanup, and a monitored item missing from listgroups can only
+                // be resolved here, so a failed or unreadable history fails the snapshot.
                 LogEnrichmentFailure(client, QueueSurface, items.Count, ex);
-                if (isMonitorPoll && historyRequired)
-                {
-                    throw new DownloadClientAdapterPollingException("Error polling NZBGet history.", ex);
-                }
+                throw new DownloadClientAdapterPollingException("Error polling NZBGet history.", ex);
             }
         }
 
@@ -123,16 +125,17 @@ namespace Listenarr.Infrastructure.DownloadClients.Nzbget
             }
         }
 
-        private async Task<IReadOnlyList<NzbgetHistoryEntry>> ReadHistoryWithMeasurementAsync(
+        internal async Task<IReadOnlyList<NzbgetHistoryEntry>> ReadHistoryWithMeasurementAsync(
             DownloadClientConfiguration client,
             string surface,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            bool requireCompleteSnapshot = false)
         {
             var startTimestamp = timeProvider.GetTimestamp();
             var historyCount = 0;
             try
             {
-                var history = await historyReader.ReadAsync(client, cancellationToken);
+                var history = await historyReader.ReadAsync(client, cancellationToken, requireCompleteSnapshot);
                 historyCount = history.Count;
                 return history;
             }
@@ -152,29 +155,40 @@ namespace Listenarr.Infrastructure.DownloadClients.Nzbget
             IReadOnlyList<ActiveHistoryIdentity> activeIdentities,
             IReadOnlyList<NzbgetHistoryEntry> history,
             CancellationToken cancellationToken,
-            Action<NzbgetHistoryEntry> append)
+            Action<NzbgetHistoryEntry> append,
+            ISet<string>? monitoredIds = null)
         {
             var processedHistoryIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var matchedTerminalActiveIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var candidates = new List<NzbgetHistoryEntry>();
 
             foreach (var entry in history)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!IsHistoryCandidate(
+                if (IsHistoryCandidate(
                     entry,
                     configuredCategory,
                     activeIdentities,
                     processedHistoryIds,
-                    matchedTerminalActiveIds))
+                    matchedTerminalActiveIds,
+                    monitoredIds))
                 {
-                    continue;
+                    candidates.Add(entry);
                 }
+            }
 
-                LogFailedHistoryEntry(client, surface, entry);
+            var unwarnedFailureKeys = failedHistoryWarningTracker.MarkFailed(
+                client.Id ?? client.Name ?? client.Type,
+                surface,
+                NzbgetFailedHistoryWarningTracker.GetFailedEntryKeys(candidates),
+                isScopedRead: monitoredIds is { Count: > 0 });
+            foreach (var entry in candidates)
+            {
+                LogFailedHistoryEntry(client, surface, entry, unwarnedFailureKeys);
                 append(entry);
             }
 
-            LogUnmatchedTerminalActiveItems(client, surface, activeIdentities, matchedTerminalActiveIds);
+            LogUnmatchedTerminalActiveItems(surface, activeIdentities, matchedTerminalActiveIds);
         }
 
         private static bool IsHistoryCandidate(
@@ -182,7 +196,8 @@ namespace Listenarr.Infrastructure.DownloadClients.Nzbget
             string? configuredCategory,
             IReadOnlyList<ActiveHistoryIdentity> activeIdentities,
             ISet<string> processedHistoryIds,
-            ISet<string> matchedTerminalActiveIds)
+            ISet<string> matchedTerminalActiveIds,
+            ISet<string>? monitoredIds)
         {
             if (entry.Outcome == NzbgetHistoryOutcome.Ignored ||
                 !DownloadClientCategoryFilter.Matches(configuredCategory, entry.Category))
@@ -197,6 +212,15 @@ namespace Listenarr.Infrastructure.DownloadClients.Nzbget
             }
 
             var activeMatch = FindActiveIdentity(activeIdentities, entry);
+
+            // A monitor poll asks about specific downloads and NzbgetQueueFilter.FilterByIds
+            // discards the rest of the category once enrichment has run. Attributing the
+            // entry here keeps those rows out of the log and out of the merge.
+            if (monitoredIds is { Count: > 0 } &&
+                !NzbgetQueueFilter.IsRequestedByIds(entry.CanonicalNzbId, activeMatch, monitoredIds))
+            {
+                return false;
+            }
 
             // Active listgroups records are progress telemetry. They suppress older
             // history only while they still look like active work. If NZBGet reports
@@ -220,7 +244,8 @@ namespace Listenarr.Infrastructure.DownloadClients.Nzbget
             DownloadClientConfiguration client,
             NzbgetHistoryEntry entry,
             IReadOnlyList<ActiveHistoryIdentity> activeIdentities,
-            IList<QueueItem> items)
+            IList<QueueItem> items,
+            bool failOnUnreadableEntry)
         {
             try
             {
@@ -241,7 +266,7 @@ namespace Listenarr.Infrastructure.DownloadClients.Nzbget
 
                 items.Add(historyItem);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
+            catch (Exception ex) when (!failOnUnreadableEntry && ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
             {
                 logger.LogWarning(
                     "Failed to map NZBGet queue history entry clientId={ClientId} surface={Surface} failureType={FailureType}",
@@ -288,21 +313,23 @@ namespace Listenarr.Infrastructure.DownloadClients.Nzbget
         private void LogFailedHistoryEntry(
             DownloadClientConfiguration client,
             string surface,
-            NzbgetHistoryEntry entry)
+            NzbgetHistoryEntry entry,
+            IReadOnlySet<string> unwarnedFailureKeys)
         {
             if (entry.Outcome != NzbgetHistoryOutcome.Failed)
             {
                 return;
             }
 
+            var entryKey = NzbgetFailedHistoryWarningTracker.GetEntryKey(entry.CanonicalNzbId, entry.Title);
+            if (entryKey.Length > 0 && !unwarnedFailureKeys.Contains(entryKey))
+            {
+                return;
+            }
+
             logger.LogWarning(
-                "NZBGet history reported failure for {NzbId}: Status={Status}, FinalDir={FinalDir}, DestDir={DestDir}, Title={Title}, Category={Category}, ClientId={ClientId}, Surface={Surface}",
-                LogRedaction.SanitizeText(entry.CanonicalNzbId),
-                LogRedaction.SanitizeText(entry.RawStatus),
-                LogRedaction.SanitizeFilePath(entry.FinalDir),
-                LogRedaction.SanitizeFilePath(entry.DestDir),
-                LogRedaction.SanitizeText(entry.Title),
-                LogRedaction.SanitizeText(entry.Category),
+                "NZBGet history reported failure: Status={Status}, ClientId={ClientId}, Surface={Surface}",
+                NzbgetFailureMessageMapper.DiagnosticStatus(entry.RawStatus),
                 LogRedaction.SanitizeText(client.Id ?? client.Name ?? client.Type),
                 surface);
         }
@@ -347,7 +374,6 @@ namespace Listenarr.Infrastructure.DownloadClients.Nzbget
         }
 
         private void LogUnmatchedTerminalActiveItems(
-            DownloadClientConfiguration client,
             string surface,
             IReadOnlyList<ActiveHistoryIdentity> activeIdentities,
             ISet<string> matchedTerminalActiveIds)
@@ -356,9 +382,8 @@ namespace Listenarr.Infrastructure.DownloadClients.Nzbget
                 active.HasTerminalClientStatus && !matchedTerminalActiveIds.Contains(active.ExposedId)))
             {
                 logger.LogDebug(
-                    "NZBGet active item {DownloadId} reported terminal status {Status} on {Surface}, but no matching history entry was available; keeping it as active telemetry until history reports final state",
-                    LogRedaction.SanitizeText(active.ExposedId),
-                    LogRedaction.SanitizeText(active.RawStatus),
+                    "NZBGet active item reported terminal status {Status} on {Surface}, but no matching history entry was available; keeping it as active telemetry until history reports final state",
+                    NzbgetFailureMessageMapper.DiagnosticStatus(active.RawStatus),
                     surface);
             }
         }

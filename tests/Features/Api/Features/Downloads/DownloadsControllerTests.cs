@@ -86,6 +86,23 @@ namespace Listenarr.Tests.Features.Api.Features.Downloads
         }
 
         [Fact]
+        public async Task GetDownloads_DoesNotExposeCredentialBearingFailure()
+        {
+            const string secret = "synthetic-downloads-exception-secret";
+            var configuration = new Mock<IConfigurationService>();
+            configuration.Setup(x => x.GetDownloadClientConfigurationsAsync())
+                .ThrowsAsync(new InvalidOperationException(secret));
+            var logger = new CredentialLogRecorder<DownloadsController>();
+            var controller = new DownloadsController(Mock.Of<IDownloadRepository>(),
+                Mock.Of<IDownloadProcessingJobService>(), logger, configuration.Object);
+
+            var response = Assert.IsType<ObjectResult>((await controller.GetDownloads()).Result);
+            Assert.Equal(500, response.StatusCode);
+            Assert.DoesNotContain(secret, System.Text.Json.JsonSerializer.Serialize(response.Value));
+            logger.AssertNoCredentials(secret);
+        }
+
+        [Fact]
         [Trait("Method", "GetActiveDownloads")]
         public async Task GetActiveDownloads_FiltersDisabledClients_AndKeepsDDL()
         {
@@ -249,36 +266,6 @@ namespace Listenarr.Tests.Features.Api.Features.Downloads
             Assert.NotNull(messages);
             Assert.Contains(messages!, m => m.Contains("Manual interaction", StringComparison.OrdinalIgnoreCase));
             Assert.Equal(3, attempts);
-        }
-
-        [Fact]
-        [Trait("Method", "RetryBlockedImport")]
-        [Trait("Scenario", "RetryBlockedImportResetsToImportPending")]
-        public async Task RetryBlockedImport_ImportBlocked_TransitionsToImportPending()
-        {
-            await _downloadRepository.AddAsync(new DownloadBuilder()
-                .WithId("d-retry")
-                .WithStartDate(DateTime.UtcNow.AddMinutes(-1))
-                .WithDownloadClientConfiguration(_client)
-                .WithBlockedStatus("RepeatedFailure")
-                .WithImportAttempts(3)
-                .WithBlockMessage("still failing")
-                .Build());
-
-            var controller = MockUtils.CreateDownloadsController(_provider);
-            var action = await controller.RetryBlockedImport("d-retry");
-            var ok = Assert.IsType<OkObjectResult>(action);
-            Assert.NotNull(ok.Value);
-
-            var status = ok.Value!.GetType().GetProperty("status")?.GetValue(ok.Value)?.ToString();
-            Assert.Equal("ImportPending", status);
-
-            var updated = await _downloadRepository.GetByIdAsync("d-retry");
-            Assert.NotNull(updated);
-            Assert.Equal(DownloadStatus.ImportPending, updated!.Status);
-            Assert.Null(updated.ImportBlockReason);
-            Assert.Null(updated.ImportBlockMessages);
-            Assert.Equal(0, updated.ImportAttempts);
         }
 
         [Fact]

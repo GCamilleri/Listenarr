@@ -26,10 +26,6 @@ namespace Listenarr.Application.Audiobooks.Contracts
         IReadOnlyList<MoveSourceManifestEntry> SourceEntries,
         string TargetPath,
         PathIdentitySnapshot TargetIdentity,
-        int SourceBoundaryDirectoryObjectIdentityVersion,
-        string SourceBoundaryDirectoryObjectIdentity,
-        int TargetBoundaryDirectoryObjectIdentityVersion,
-        string TargetBoundaryDirectoryObjectIdentity,
         bool DeleteEmptySource = true,
         string? SourceCleanupBoundary = null,
         Guid? RelocationId = null,
@@ -40,7 +36,8 @@ namespace Listenarr.Application.Audiobooks.Contracts
         int? TargetPolicyRevision = null,
         int? SourceStorageContractRevision = null,
         int? TargetStorageContractRevision = null,
-        bool ForceCopyAndRetainSource = false);
+        bool ForceCopyAndRetainSource = false,
+        MovePlacementCoordinates? Placement = null);
 
     public enum MoveHeartbeatOutcome
     {

@@ -36,16 +36,12 @@ namespace Listenarr.Tests.Features.Api.Features.Library
                 FileSystemCaseSensitivity.Insensitive,
                 FileSystemCaseSensitivityMode.Auto,
                 "C:\\private\\library");
-            var physicalIdentity = new ScanPathPhysicalIdentity(
-                "boundary-secret",
-                "scan-root-secret");
             var job = new ScanJob
             {
                 Id = jobId,
                 AudiobookId = 42,
                 Path = "C:\\private\\library\\book",
                 PathIdentity = pathIdentity,
-                PhysicalIdentity = physicalIdentity,
                 Status = "Failed",
                 Error = "C:\\private\\library\\book could not be opened by worker secret",
                 CorrelationId = "correlation-secret",
@@ -70,13 +66,10 @@ namespace Listenarr.Tests.Features.Api.Features.Library
             {
                 job.Path,
                 pathIdentity.BoundaryPath,
-                physicalIdentity.BoundaryObjectIdentity,
-                physicalIdentity.ScanRootObjectIdentity,
                 job.CorrelationId,
                 job.DownloadId,
                 "worker secret",
                 nameof(ScanJob.PathIdentity),
-                nameof(ScanJob.PhysicalIdentity),
                 nameof(ScanJob.AuthorizationMode)
             })
             {
@@ -271,7 +264,7 @@ namespace Listenarr.Tests.Features.Api.Features.Library
         }
 
         [Fact]
-        public async Task ScanAudiobook_PersistsBasePathBeforeClaimingRelativeFileOwnership()
+        public async Task ScanAudiobook_ClaimsInitialBasePathAtomicallyWithFileOwnership()
         {
             var tempRoot = FileService.GetTempDirectory("listenarr-scan-basepath-order");
             var audioPath = await FileService.GetFileAsync(tempRoot, "Test.m4b");
@@ -281,28 +274,32 @@ namespace Listenarr.Tests.Features.Api.Features.Library
             await AddAuthorizedRootAsync(tempRoot);
             await _applicationSettingsRepository.SaveAsync(new ApplicationSettingsBuilder().WithOutputPath(tempRoot).Build());
             var audiobook = await _audiobookRepository.AddAsync(new AudiobookBuilder().WithTitle("Test").Build());
-            fileService.Setup(service => service.EnsureAudiobookFileAsync(
+            fileService.Setup(service => service.ClaimScannedFileWithInitialPlacementAsync(
                     It.IsAny<Audiobook>(),
                     It.IsAny<IAudiobookFileRegistrationLease>(),
+                    tempRoot,
                     "Manual Scan",
                     It.IsAny<CancellationToken>()))
-                .Returns<Audiobook, IAudiobookFileRegistrationLease, string?, CancellationToken>(async (claimedAudiobook, lease, _, token) =>
+                .Returns<Audiobook, IAudiobookFileRegistrationLease, string, string?, CancellationToken>(async (claimedAudiobook, lease, plannedBasePath, _, token) =>
                 {
                     Assert.Equal(Path.GetFullPath(audioPath), Path.GetFullPath(lease.PublicPath));
                     Assert.True(lease.MatchesCurrentPublication());
                     var persisted = await _audiobookRepository.GetByIdSnapshotAsync(claimedAudiobook.Id, token);
                     Assert.NotNull(persisted);
-                    Assert.Equal(Path.GetFullPath(tempRoot), Path.GetFullPath(persisted!.BasePath!));
+                    Assert.True(string.IsNullOrWhiteSpace(persisted!.BasePath));
+                    Assert.Equal(Path.GetFullPath(tempRoot), Path.GetFullPath(plannedBasePath));
                     return false;
                 });
             var result = await controller.ScanAudiobookFiles(audiobook.Id, new LibraryController.ScanRequest { Path = tempRoot });
             Assert.IsType<OkObjectResult>(result);
-            fileService.Verify(service => service.EnsureAudiobookFileAsync(
+            fileService.Verify(service => service.ClaimScannedFileWithInitialPlacementAsync(
                 It.IsAny<Audiobook>(),
                 It.Is<IAudiobookFileRegistrationLease>(lease =>
                     lease.PublicPath == audioPath),
+                tempRoot,
                 "Manual Scan",
                 It.IsAny<CancellationToken>()), Times.Once);
+            Assert.True(string.IsNullOrWhiteSpace((await _audiobookRepository.GetByIdSnapshotAsync(audiobook.Id))!.BasePath));
         }
 
         [Fact]

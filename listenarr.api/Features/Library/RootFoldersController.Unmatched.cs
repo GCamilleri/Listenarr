@@ -57,7 +57,7 @@ namespace Listenarr.Api.Features.Library
                 jobId = job.Id.ToString(),
                 status = job.Status,
                 error = UnmatchedScanPublicError.FromInternal(job.Error),
-                diagnostics = job.Diagnostics,
+                warnings = job.Warnings,
                 items
             });
         }
@@ -83,7 +83,7 @@ namespace Listenarr.Api.Features.Library
                 return Ok(new
                 {
                     lastScannedAt = job.CompletedAt,
-                    diagnostics = job.Diagnostics,
+                    warnings = job.Warnings,
                     items = filtered
                 });
             }
@@ -91,7 +91,7 @@ namespace Listenarr.Api.Features.Library
             return Ok(new
             {
                 lastScannedAt = (DateTime?)null,
-                diagnostics = (UnmatchedScanDiagnostics?)null,
+                warnings = new List<string>(),
                 items = new List<UnmatchedFileResult>()
             });
         }
@@ -209,11 +209,14 @@ namespace Listenarr.Api.Features.Library
                 SeriesNumber = result.SeriesNumber,
                 Year = result.Year,
                 Narrator = result.Narrator,
+                Narrators = result.Narrators,
                 Description = result.Description,
                 CoverPath = result.CoverPath,
                 Asin = result.Asin,
                 Format = result.Format,
-                DurationSeconds = result.DurationSeconds
+                // The total covered files that are gone now, and matching on a wrong length is
+                // worse than matching without one.
+                DurationSeconds = removed > 0 ? null : result.DurationSeconds
             };
         }
     }

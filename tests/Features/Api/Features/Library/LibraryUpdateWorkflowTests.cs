@@ -8,6 +8,7 @@
  * (at your option) any later version.
  */
 
+using Listenarr.Application.Common.Exceptions;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -20,6 +21,80 @@ namespace Listenarr.Tests.Features.Api.Features.Library;
 [Trait("Category", "LibraryController")]
 public sealed class LibraryUpdateWorkflowTests : BaseTests
 {
+    [Theory]
+    [InlineData("move_already_active")]
+    [InlineData("move_recovery_required")]
+    [InlineData("root_folder_relocation_active")]
+    public async Task UpdateAsync_LegacyFilePathChange_BlockedDuringRecovery(string code)
+    {
+        const int id = 61;
+        var book = new Audiobook { Id = id, Title = "Original", FilePath = "original.m4b" };
+        var repository = new Mock<IAudiobookRepository>(MockBehavior.Strict);
+        repository.Setup(r => r.GetForUpdateSnapshotAsync(id, It.IsAny<CancellationToken>())).ReturnsAsync(book);
+        repository.Setup(r => r.GetByIdAsync(id)).ReturnsAsync(book);
+        var queue = new Mock<IMoveQueueService>(MockBehavior.Strict);
+        queue.Setup(q => q.EnsureFilesystemMutationAllowedAsync(id, It.IsAny<CancellationToken>(), false))
+            .ThrowsAsync(new Listenarr.Application.Common.Exceptions.ApplicationConflictException(code, "Path state is protected"));
+        using var mutationCoordinator = new FilesystemMutationCoordinator();
+        using var services = new ServiceCollection().AddSingleton(repository.Object)
+            .AddSingleton(queue.Object).AddSingleton<IFilesystemMutationCoordinator>(mutationCoordinator)
+            .BuildServiceProvider();
+        using var coordinator = new AudiobookOperationCoordinator();
+        var workflow = new LibraryUpdateWorkflow(services.GetRequiredService<IServiceScopeFactory>(),
+            Mock.Of<IAudiobookDestinationRewriteService>(), coordinator, Mock.Of<IFileSystemSemanticsResolver>(),
+            CreateEmptyRootFolderService(), CreateEmptyAudiobookFileRepository(), new LocalFileSystem(),
+            NullLogger<LibraryUpdateWorkflow>.Instance);
+
+        var result = Assert.IsAssignableFrom<ObjectResult>(await workflow.UpdateAsync(id,
+            new AudiobookUpdateRequest { FilePath = "replacement.m4b", Title = "Replacement" }));
+        Assert.Equal(409, result.StatusCode);
+        Assert.Equal("original.m4b", book.FilePath);
+        Assert.Equal("Original", book.Title);
+        repository.Verify(r => r.UpdateAsync(It.IsAny<Audiobook>()), Times.Never);
+        queue.Verify(q => q.EnsureFilesystemMutationAllowedAsync(id, It.IsAny<CancellationToken>(), false), Times.Once);
+    }
+
+    [Theory]
+    [InlineData(FileSystemCaseSensitivityMode.Sensitive, true)]
+    [InlineData(FileSystemCaseSensitivityMode.Insensitive, false)]
+    public async Task UpdateAsync_CaseOnlyDestinationEdit_UsesConfiguredRootMode(
+        FileSystemCaseSensitivityMode mode, bool shouldRewrite)
+    {
+        var root = FileService.GetTempDirectory("destination-edit-case-mode");
+        var source = Path.Join(root, "Book");
+        var target = Path.Join(root, "book");
+        const int id = 59;
+        var before = new Audiobook { Id = id, Title = "Book", BasePath = source };
+        var after = new Audiobook { Id = id, Title = "Book", BasePath = shouldRewrite ? target : source };
+        var repository = new Mock<IAudiobookRepository>(MockBehavior.Strict);
+        repository.Setup(r => r.GetForUpdateSnapshotAsync(id, It.IsAny<CancellationToken>())).ReturnsAsync(before);
+        repository.Setup(r => r.GetByIdAsync(id)).ReturnsAsync(after);
+        var roots = new Mock<IRootFolderService>();
+        roots.Setup(r => r.GetAllAsync()).ReturnsAsync([new RootFolder { Id = 1, Path = root, CaseSensitivityMode = mode }]);
+        var resolver = new Mock<IFileSystemSemanticsResolver>();
+        resolver.Setup(r => r.ResolveAsync(It.IsAny<string>(), It.IsAny<FileSystemCaseSensitivityMode>(), It.IsAny<CancellationToken>()))
+            .Returns<string, FileSystemCaseSensitivityMode, CancellationToken>((path, requested, _) =>
+                ValueTask.FromResult(new FileSystemSemanticsResolution(
+                    new FileSystemPathSemantics(FileSystemPathSemantics.CurrentHostDefault.Syntax,
+                        requested == FileSystemCaseSensitivityMode.Sensitive
+                            ? FileSystemCaseSensitivity.Sensitive : FileSystemCaseSensitivity.Insensitive),
+                    PathIdentityState.Valid, path)));
+        var rewrite = new Mock<IAudiobookDestinationRewriteService>(MockBehavior.Strict);
+        if (shouldRewrite)
+            rewrite.Setup(r => r.RewriteDestinationAsync(id, target, source, It.IsAny<CancellationToken>(), true))
+                .ReturnsAsync(new AudiobookDestinationRewriteResult(id, target, source));
+        using var services = new ServiceCollection().AddSingleton(repository.Object).AddSingleton(roots.Object)
+            .AddSingleton(Mock.Of<IMoveQueueService>()).BuildServiceProvider();
+        using var coordinator = new AudiobookOperationCoordinator();
+        var workflow = new LibraryUpdateWorkflow(services.GetRequiredService<IServiceScopeFactory>(),
+            rewrite.Object, coordinator, resolver.Object,
+            CreateEmptyRootFolderService(), CreateEmptyAudiobookFileRepository(), new LocalFileSystem(),
+            NullLogger<LibraryUpdateWorkflow>.Instance);
+        Assert.IsType<OkObjectResult>(await workflow.UpdateAsync(id, new AudiobookUpdateRequest { BasePath = target }));
+        rewrite.Verify(r => r.RewriteDestinationAsync(id, target, source, It.IsAny<CancellationToken>(), true),
+            shouldRewrite ? Times.Once() : Times.Never());
+    }
+
     private static IRootFolderService CreateEmptyRootFolderService()
     {
         var rootFolderService = new Mock<IRootFolderService>();
@@ -83,6 +158,7 @@ public sealed class LibraryUpdateWorkflowTests : BaseTests
 
         var services = new ServiceCollection();
         services.AddSingleton(repository.Object);
+        services.AddSingleton(Mock.Of<IMoveQueueService>());
         using var provider = services.BuildServiceProvider();
         using var operationCoordinator = new AudiobookOperationCoordinator();
         var workflow = new LibraryUpdateWorkflow(
@@ -105,7 +181,7 @@ public sealed class LibraryUpdateWorkflowTests : BaseTests
             nativeTarget,
             foreignSource,
             It.IsAny<CancellationToken>(),
-            true), Times.Once);
+                true), Times.Once);
     }
 
     [Fact]
@@ -152,6 +228,7 @@ public sealed class LibraryUpdateWorkflowTests : BaseTests
 
         var services = new ServiceCollection();
         services.AddSingleton(repository.Object);
+        services.AddSingleton(Mock.Of<IMoveQueueService>());
         using var provider = services.BuildServiceProvider();
         using var operationCoordinator = new AudiobookOperationCoordinator();
         var workflow = new LibraryUpdateWorkflow(
@@ -217,6 +294,7 @@ public sealed class LibraryUpdateWorkflowTests : BaseTests
 
         var services = new ServiceCollection();
         services.AddSingleton(repository.Object);
+        services.AddSingleton(Mock.Of<IMoveQueueService>());
         using var provider = services.BuildServiceProvider();
         using var operationCoordinator = new AudiobookOperationCoordinator();
         var workflow = new LibraryUpdateWorkflow(
@@ -288,6 +366,7 @@ public sealed class LibraryUpdateWorkflowTests : BaseTests
 
         var services = new ServiceCollection();
         services.AddSingleton(repository.Object);
+        services.AddSingleton(Mock.Of<IMoveQueueService>());
         using var provider = services.BuildServiceProvider();
         using var operationCoordinator = new AudiobookOperationCoordinator();
         var workflow = new LibraryUpdateWorkflow(
@@ -341,6 +420,7 @@ public sealed class LibraryUpdateWorkflowTests : BaseTests
 
         var services = new ServiceCollection();
         services.AddSingleton(repository.Object);
+        services.AddSingleton(Mock.Of<IMoveQueueService>());
         using var provider = services.BuildServiceProvider();
         using var operationCoordinator = new AudiobookOperationCoordinator();
         var workflow = new LibraryUpdateWorkflow(
@@ -365,8 +445,12 @@ public sealed class LibraryUpdateWorkflowTests : BaseTests
         rewriteService.VerifyNoOtherCalls();
     }
 
-    [Fact]
-    public async Task UpdateAsync_BasePathWithoutTheRegisteredFiles_IsRejected()
+    [Theory]
+    [InlineData(false, "destination_base_path_missing_files")]
+    [InlineData(true, "move_already_active")]
+    public async Task UpdateAsync_BasePathWithoutTheRegisteredFiles_IsRejected(
+        bool moveIsRunning,
+        string expectedCode)
     {
         var id = 46;
         var root = Path.Join(Path.GetTempPath(), $"listenarr-update-missing-{Guid.NewGuid():N}");
@@ -401,6 +485,15 @@ public sealed class LibraryUpdateWorkflowTests : BaseTests
 
         var services = new ServiceCollection();
         services.AddSingleton(repository.Object);
+        var moveQueue = new Mock<IMoveQueueService>();
+        if (moveIsRunning)
+        {
+            moveQueue.Setup(queue => queue.EnsureFilesystemMutationAllowedAsync(
+                    id,
+                    It.IsAny<CancellationToken>()))
+                .ThrowsAsync(new ApplicationConflictException(expectedCode, "A move is running."));
+        }
+        services.AddSingleton(moveQueue.Object);
         using var provider = services.BuildServiceProvider();
         using var operationCoordinator = new AudiobookOperationCoordinator();
         var workflow = new LibraryUpdateWorkflow(
@@ -417,10 +510,11 @@ public sealed class LibraryUpdateWorkflowTests : BaseTests
             id,
             new AudiobookUpdateRequest { BasePath = target });
 
-        var badRequest = Assert.IsType<BadRequestObjectResult>(result);
+        var rejection = Assert.IsAssignableFrom<ObjectResult>(result);
+        Assert.Equal(moveIsRunning ? 409 : 400, rejection.StatusCode);
         Assert.Contains(
-            "destination_base_path_missing_files",
-            System.Text.Json.JsonSerializer.Serialize(badRequest.Value),
+            expectedCode,
+            System.Text.Json.JsonSerializer.Serialize(rejection.Value),
             StringComparison.Ordinal);
         Assert.True(File.Exists(registeredFile));
         rewriteService.VerifyNoOtherCalls();
@@ -468,6 +562,7 @@ public sealed class LibraryUpdateWorkflowTests : BaseTests
 
         var services = new ServiceCollection();
         services.AddSingleton(repository.Object);
+        services.AddSingleton(Mock.Of<IMoveQueueService>());
         using var provider = services.BuildServiceProvider();
         using var operationCoordinator = new AudiobookOperationCoordinator();
         var workflow = new LibraryUpdateWorkflow(

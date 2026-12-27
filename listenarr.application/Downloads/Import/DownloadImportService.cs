@@ -16,6 +16,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 using Listenarr.Domain.Common;
+using Listenarr.Application.Common;
 using Microsoft.Extensions.Logging;
 namespace Listenarr.Application.Downloads.Import
 {
@@ -58,6 +59,7 @@ namespace Listenarr.Application.Downloads.Import
             var (remainingFiles, recoveredResults) = await ConsumeRecoveredImportsAsync(
                 files,
                 recoveryReceipts,
+                options?.ForceCopyAndRetainSource == true,
                 ct);
             files = remainingFiles;
             if (files.Count == 0)
@@ -74,6 +76,9 @@ namespace Listenarr.Application.Downloads.Import
             var normalizedBasePath = NormalizeAuthoritativeBasePath(
                 expectedBasePath,
                 destinationResolution);
+            // The live semantics resolver canonicalizes the same directory, including
+            // Windows short-name aliases. A lexical equivalence check would reject
+            // those supported aliases. Persist only via the expected-source update.
             var destinationOwnershipBoundary = await ResolveDestinationOwnershipBoundaryAsync(
                 normalizedBasePath,
                 destinationResolution,
@@ -97,6 +102,9 @@ namespace Listenarr.Application.Downloads.Import
             try
             {
                 var completedFileAction = settings.CompletedFileAction;
+                var forceCopyAndRetainSource = options?.ForceCopyAndRetainSource == true;
+                var operationScope = forceCopyAndRetainSource
+                    ? "download-import-retain-source" : "download-import";
 
                 if (settings.ExtractArchives || options?.ForceArchiveExtraction == true)
                 {
@@ -114,7 +122,6 @@ namespace Listenarr.Application.Downloads.Import
                 }
 
                 var results = recoveredResults;
-                var folderPattern = settings.FolderNamingPattern;
                 var candidateFiles = files.Where(file => !FileUtils.IsBlacklistedFile(file, settings.ImportBlacklistExtensions)).ToList();
                 var sourceRootPath = FileUtils.GetCommonDirectory(candidateFiles);
                 FileSystemPathSemantics? sourceSemantics = null;
@@ -128,7 +135,7 @@ namespace Listenarr.Application.Downloads.Import
                     sourcePathComparer = sourceSemantics.Value.Comparer;
                 }
                 var sourceFiles = candidateFiles.Distinct(sourcePathComparer).ToList();
-                sourceRootPath = FileUtils.GetCommonDirectory(sourceFiles);
+                var companionSourceRoots = ImportCompanionDestinationResolver.ResolveRoots(sourceFiles, archiveImportExtractor.ExtractionRoots, sourceSemantics);
                 var plannedAudioFiles = MultiFileImportPlanner.BuildPlans(
                     sourceFiles.Where(FileUtils.IsAudioFile).Select(f => (f, (string?)null)),
                     sourcePathComparer);
@@ -140,30 +147,15 @@ namespace Listenarr.Application.Downloads.Import
                 var orderedFiles = plannedAudioFiles.Select(p => p.FullPath)
                     .Concat(sourceFiles.Where(f => !planByPath.ContainsKey(f)))
                     .ToList();
+                var compatibilityBatchManifest =
+                    completedFileAction == FileAction.Move && orderedFiles.Count > 0
+                        ? CompatibilityBatchManifest.Create(orderedFiles)
+                        : (CompatibilityBatchManifest?)null;
 
                 try
                 {
-                    string? bestExisting = null;
-                    QualityProfile? abProfile = audiobook.QualityProfile;
-                    if (audiobook.Files != null && audiobook.Files.Count != 0)
-                    {
-                        foreach (var f in audiobook.Files)
-                        {
-                            string q = string.Empty;
-                            if (!string.IsNullOrEmpty(f.Format)) q = f.Format;
-                            if (f.Bitrate.HasValue)
-                            {
-                                var kb = f.Bitrate.Value / 1000;
-                                if (kb >= 320) q = "MP3 320kbps";
-                                else if (kb >= 256) q = "MP3 256kbps";
-                                else if (kb >= 192) q = "MP3 192kbps";
-                                else if (kb >= 128) q = "MP3 128kbps";
-                            }
-                            if (string.IsNullOrEmpty(q) && !string.IsNullOrEmpty(f.Path)) q = ImportQualityEvaluator.Determine(null, f.Path);
-                            if (string.IsNullOrEmpty(bestExisting)) bestExisting = q;
-                            else if (!string.IsNullOrEmpty(q) && !string.IsNullOrEmpty(bestExisting) && abProfile != null && ImportQualityEvaluator.IsAcceptable(q, bestExisting, abProfile)) bestExisting = q;
-                        }
-                    }
+                    var abProfile = audiobook.QualityProfile;
+                    var bestExisting = ResolveBestExistingQuality(audiobook, abProfile);
 
                     foreach (var file in orderedFiles)
                     {
@@ -177,18 +169,20 @@ namespace Listenarr.Application.Downloads.Import
                             var hasSuccessfulAudioImport = results.Any(r => r.Success && !string.IsNullOrWhiteSpace(r.FinalPath) && !string.IsNullOrWhiteSpace(r.SourcePath) && FileUtils.IsAudioFile(r.SourcePath!));
                             if (!hasSuccessfulAudioImport || string.IsNullOrWhiteSpace(audiobook.BasePath))
                             {
-                                results.Add(ImportResult.Skipped("No successful audio import in batch"));
+                                results.Add(ImportResult.Skipped(
+                                    "No successful audio import in batch",
+                                    file));
                                 logger.LogDebug("ImportFilesFromDirectory: Skipping companion file {File} because no successful audio import was recorded for the batch", file);
                                 continue;
                             }
 
                             try
                             {
-                                var relativePath = !string.IsNullOrWhiteSpace(sourceRootPath) ? Path.GetRelativePath(sourceRootPath, file) : Path.GetFileName(file);
-                                if (!destinationPlanner.TryResolve(audiobook.BasePath, relativePath, destinationSemantics, out var destination))
+                                var companionPlaced = ImportCompanionDestinationResolver.TryResolveRelativeDestination(companionSourceRoots, file, audiobook.BasePath, results, fileSourceSemantics, destinationSemantics, out var relativePath);
+                                if (!companionPlaced || !destinationPlanner.TryResolve(audiobook.BasePath, relativePath, destinationSemantics, out var destination))
                                 {
-                                    results.Add(ImportResult.ImportFailure(completedFileAction, file, audiobook.BasePath));
-                                    logger.LogWarning("Blocked companion import outside audiobook base path. Audiobook {AudiobookId}, Source {Source}, Relative {Relative}, BasePath {BasePath}", audiobook.Id, file, relativePath, audiobook.BasePath);
+                                    results.Add(companionPlaced ? ImportResult.ImportFailure(completedFileAction, file, audiobook.BasePath) : ImportResult.Skipped($"Companion file {Path.GetFileName(file)} has no destination inside the audiobook folder: it came from neither the batch's source directory nor an archive, and no audio file was imported from its own directory"));
+                                    logger.LogWarning("Companion import not placed inside the audiobook base path. Audiobook {AudiobookId}, Source {Source}, Placed {Placed}, Relative {Relative}, BasePath {BasePath}", audiobook.Id, file, companionPlaced, relativePath, audiobook.BasePath);
                                     continue;
                                 }
 
@@ -216,7 +210,7 @@ namespace Listenarr.Application.Downloads.Import
                                         destinationOwnershipBoundary,
                                         destinationSemantics,
                                         FileMoveOperationIdentity.CreateForPaths(
-                                            "download-import",
+                                            operationScope,
                                             audiobook.Id,
                                             completedFileAction,
                                             file,
@@ -227,6 +221,8 @@ namespace Listenarr.Application.Downloads.Import
                                         sourceProof.Value,
                                         audiobook.Id,
                                         compatibilityBatchId,
+                                        compatibilityBatchManifest,
+                                        forceCopyAndRetainSource,
                                         ct);
                                 if (companionPublication == null)
                                 {
@@ -269,7 +265,7 @@ namespace Listenarr.Application.Downloads.Import
                                 results.Add(ImportResult.ImportFailure(
                                     completedFileAction,
                                     file,
-                                    audiobook.BasePath));
+                                    audiobook.BasePath ?? normalizedBasePath));
                                 continue;
                             }
 
@@ -282,7 +278,9 @@ namespace Listenarr.Application.Downloads.Import
                             {
                                 if (audiobook.Files != null && audiobook.Files.Count != 0 && !ImportQualityEvaluator.IsAcceptable(candidateQuality, bestExisting, abProfile))
                                 {
-                                    results.Add(ImportResult.Skipped($"candidate quality '{candidateQuality}' is not better than existing '{bestExisting}'"));
+                                    results.Add(ImportResult.Skipped(
+                                        $"candidate quality '{candidateQuality}' is not better than existing '{bestExisting}'",
+                                        file));
                                     logger.LogInformation($"Skipping import of file {file} for audiobook {audiobook.Id} because candidate quality '{candidateQuality}' is not better than existing '{bestExisting}'");
                                     continue;
                                 }
@@ -292,53 +290,22 @@ namespace Listenarr.Application.Downloads.Import
                                 logger.LogDebug(exception, $"ImportFilesFromDirectory: Failed to evaluate quality for multi-file import {file}");
                             }
 
-                            string destDirForFile = audiobook.BasePath;
-                            var namingMetadata = BuildNamingMetadata(audiobook, candidateMetadata, Path.GetFileNameWithoutExtension(file));
-                            var effectiveDiskNumber = namingDiskNumber > 0 ? namingDiskNumber : (namingMetadata.DiscNumber ?? plan?.DiskNumberHint);
-                            var effectiveChapterNumber = namingChapterNumber > 0 ? namingChapterNumber : (namingMetadata.TrackNumber ?? plan?.ChapterNumberHint);
+                            string destDirForFile = audiobook.BasePath ?? normalizedBasePath;
+                            var effectiveDiskNumber = namingDiskNumber > 0 ? namingDiskNumber : (candidateMetadata?.DiscNumber ?? plan?.DiskNumberHint);
+                            var effectiveChapterNumber = namingChapterNumber > 0 ? namingChapterNumber : (candidateMetadata?.TrackNumber ?? plan?.ChapterNumberHint);
                             if (isMultiFileBatch)
                             {
                                 effectiveDiskNumber ??= effectiveChapterNumber;
                                 effectiveChapterNumber ??= effectiveDiskNumber;
                             }
 
-                            var variablesForFile = BuildDownloadNamingVariables(
-                                namingMetadata,
-                                Path.GetFileNameWithoutExtension(file),
-                                effectiveDiskNumber,
-                                effectiveChapterNumber);
-
-                            var folderRelative = fileNamingService.ApplyNamingPattern(folderPattern, variablesForFile, treatAsFilename: false);
-                            if (string.IsNullOrEmpty(audiobook.BasePath) && !string.IsNullOrWhiteSpace(folderRelative))
-                            {
-                                if (!destinationPlanner.TryResolve(destDirForFile, folderRelative, destinationSemantics, out destDirForFile))
-                                {
-                                    results.Add(ImportResult.ImportFailure(completedFileAction, file, audiobook.BasePath));
-                                    logger.LogWarning("Blocked folder pattern outside audiobook base path. Audiobook {AudiobookId}, Source {Source}, FolderRelative {FolderRelative}, BasePath {BasePath}", audiobook.Id, file, folderRelative, audiobook.BasePath);
-                                    continue;
-                                }
-                            }
-
-                            var baseFilePattern = isMultiFileBatch ? settings.MultiFileNamingPattern : settings.FileNamingPattern;
-                            var ext = Path.GetExtension(file);
-                            var patternAllowsSubfolders = baseFilePattern.IndexOf("DiskNumber", StringComparison.OrdinalIgnoreCase) >= 0 || baseFilePattern.Contains("ChapterNumber", StringComparison.OrdinalIgnoreCase) || baseFilePattern.Contains('/') || baseFilePattern.Contains('\\');
-                            var filename = fileNamingService.ApplyNamingPattern(baseFilePattern, variablesForFile, !patternAllowsSubfolders);
-                            if (!filename.EndsWith(ext, StringComparison.OrdinalIgnoreCase)) filename += ext;
-                            if (!patternAllowsSubfolders)
-                            {
-                                try
-                                {
-                                    var forced = Path.GetFileName(filename);
-                                    var invalid = Path.GetInvalidFileNameChars();
-                                    var sb = new System.Text.StringBuilder();
-                                    foreach (var c in forced) sb.Append(invalid.Contains(c) ? '_' : c);
-                                    filename = sb.ToString();
-                                }
-                                catch (Exception exception) when (exception is not (OperationCanceledException or OutOfMemoryException or StackOverflowException))
-                                {
-                                    filename = Path.GetFileName(filename);
-                                }
-                            }
+                            // Keep collision reservations in this workflow: automatic
+                            // retries must reuse the same content-proven destination.
+                            var filename = AudiobookDestinationPlanner.RenderFile(
+                                settings, fileNamingService, audiobook,
+                                Path.GetExtension(file), isMultiFileBatch,
+                                media: candidateMetadata, diskNumber: effectiveDiskNumber,
+                                chapterNumber: effectiveChapterNumber, fallbackTitle: Path.GetFileNameWithoutExtension(file));
 
                             if (!destinationPlanner.TryResolve(destDirForFile, filename, destinationSemantics, out var destination))
                             {
@@ -367,16 +334,10 @@ namespace Listenarr.Application.Downloads.Import
                                     AudiobookFileOwnershipCheckOutcome.Available or
                                     AudiobookFileOwnershipCheckOutcome.AlreadyOwnedByAudiobook)
                                 {
-                                    if (destinationReservation.ReusesExistingFile
-                                        && !sourceProof.Value.HasDurablePhysicalObjectIdentity
-                                        && ownership.Outcome
-                                            == AudiobookFileOwnershipCheckOutcome.Available)
-                                    {
-                                        // Matching bytes are not an ownership claim.
-                                        // Preserve the existing path and plan another suffix.
-                                        usedDestinations.Add(destination);
-                                        continue;
-                                    }
+                                    // A byte-identical existing destination can be
+                                    // adopted by this audiobook when no other owner
+                                    // claims it. Content proof, not persisted kernel
+                                    // identity, establishes idempotent publication.
                                     break;
                                 }
 
@@ -409,7 +370,7 @@ namespace Listenarr.Application.Downloads.Import
                             }
 
                             var operationId = FileMoveOperationIdentity.CreateForPaths(
-                                "download-import",
+                                operationScope,
                                 audiobook.Id,
                                 completedFileAction,
                                 file,
@@ -423,6 +384,8 @@ namespace Listenarr.Application.Downloads.Import
                                 destination,
                                 sourceProof.Value,
                                 compatibilityBatchId,
+                                compatibilityBatchManifest,
+                                forceCopyAndRetainSource,
                                 ct);
                             if (!publicationPlan.IsAllowed)
                             {
@@ -440,7 +403,6 @@ namespace Listenarr.Application.Downloads.Import
                                     destinationOwnershipBoundary,
                                     destinationSemantics,
                                     operationId,
-                                    ownership.ExistingFile?.PhysicalObjectIdentity,
                                     sourceProof.Value,
                                     audiobook,
                                     ownership,

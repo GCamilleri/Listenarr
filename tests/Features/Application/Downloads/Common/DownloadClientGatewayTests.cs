@@ -1,7 +1,7 @@
 using Listenarr.Domain.Downloads.Exceptions;
 using Listenarr.Tests.Builders;
 using Listenarr.Tests.Common;
-using Listenarr.Tests.Mocks;
+using Listenarr.Tests.Mocks.DownloadClients;
 
 namespace Listenarr.Tests.Features.Application.Downloads.Common
 {
@@ -33,6 +33,66 @@ namespace Listenarr.Tests.Features.Application.Downloads.Common
                 .WithRemotePath(FileUtils.GetAbsolutePath("downloads"))
                 .WithLocalPath(localMapping)
                 .Build());
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        [InlineData(null)]
+        public async Task GetQueueItemAsync_UsesFreshExactClientMovementPermission(bool? permission)
+        {
+            var adapter = (DownloadCLientAdapterMock)((DownloadClientGateway)downloadClientGateway).ResolveAdapter(client);
+            adapter.Items = [new DownloadClientItem { DownloadId = "unrelated", CanMoveFiles = true, Status = DownloadItemStatus.Completed }];
+            if (permission.HasValue)
+                adapter.Items.Add(new DownloadClientItem { DownloadId = "EXACT", CanMoveFiles = permission.Value, Status = DownloadItemStatus.Completed });
+            var download = new DownloadBuilder().WithExternalId("exact").Build();
+            var item = await downloadClientGateway.GetQueueItemAsync(client, download, new QueueItem { CanMoveFiles = true });
+            Assert.Equal(permission, item.CanMoveFiles);
+        }
+
+        [Fact]
+        public async Task GetQueueItemAsync_ClientFailureRevokesMovementPermission()
+        {
+            var adapter = (DownloadCLientAdapterMock)((DownloadClientGateway)downloadClientGateway).ResolveAdapter(client);
+            adapter.ItemsException = new IOException("client offline");
+            var item = await downloadClientGateway.GetQueueItemAsync(client,
+                new DownloadBuilder().WithExternalId("exact").Build(), new QueueItem { CanMoveFiles = true });
+            Assert.Null(item.CanMoveFiles);
+        }
+
+
+        [Fact]
+        public async Task GetQueueItemAsync_ClientFailureRetainsSourceAndOmitsCredentialDetails()
+        {
+            const string marker = "synthetic-gateway-capability";
+            var adapter = (DownloadCLientAdapterMock)((DownloadClientGateway)downloadClientGateway).ResolveAdapter(client);
+            adapter.ItemsException = new HttpRequestException(marker, new Exception(marker), System.Net.HttpStatusCode.ServiceUnavailable);
+            var logs = new CredentialLogRecorder<DownloadClientGateway>();
+            var gateway = new DownloadClientGateway(
+                _provider.GetRequiredService<IRemotePathMappingService>(),
+                _provider.GetRequiredService<IDownloadClientAdapterFactory>(),
+                _provider.GetRequiredService<IFileSystem>(),
+                _provider.GetRequiredService<IFileSystemSemanticsResolver>(),
+                logs);
+            var item = await gateway.GetQueueItemAsync(client,
+                new DownloadBuilder().WithExternalId("exact").Build(), new QueueItem { CanMoveFiles = true });
+            Assert.Null(item.CanMoveFiles);
+            logs.AssertNoCredentials(marker);
+            Assert.Contains(logs.Lines, line => line.Contains("HttpStatus = 503", StringComparison.Ordinal));
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task GetQueueItemAsync_StaleOrDuplicateIdentityCannotAuthorizeMovement(bool stale)
+        {
+            var adapter = (DownloadCLientAdapterMock)((DownloadClientGateway)downloadClientGateway).ResolveAdapter(client);
+            adapter.QueueItemMock = new QueueItem { SourceFiles = [], IsStaleSnapshot = stale };
+            adapter.Items = [new DownloadClientItem { DownloadId = "exact", CanMoveFiles = true, Status = DownloadItemStatus.Completed }];
+            if (!stale) adapter.Items.Add(adapter.Items[0]);
+            var item = await downloadClientGateway.GetQueueItemAsync(client,
+                new DownloadBuilder().WithExternalId("exact").Build(), new QueueItem());
+            Assert.Null(item.CanMoveFiles);
         }
 
         private async Task IsValid(QueueItem item)
@@ -100,11 +160,13 @@ namespace Listenarr.Tests.Features.Application.Downloads.Common
                 .Build());
             var downloadClientAdapterMock = (DownloadCLientAdapterMock)((DownloadClientGateway)downloadClientGateway).ResolveAdapter(client);
 
-            var downloads = await downloadClientGateway.FetchDownloadsAsync(client, [newDownload]);
+            var absent = new DownloadBuilder().WithId("absent").WithExternalId("absent-in-client").Build();
+            var idless = new DownloadBuilder().WithId("idless").Build();
+            var downloads = await downloadClientGateway.FetchDownloadsAsync(client, [newDownload, absent, idless]);
             Assert.NotEmpty(downloads);
             Assert.Single(downloads);
             Assert.False(downloadClientAdapterMock.LastQueueRequestWasFullSnapshot);
-            Assert.Equal(["1"], downloadClientAdapterMock.LastRequestedQueueIds);
+            Assert.Equal(["1", "absent-in-client"], downloadClientAdapterMock.LastRequestedQueueIds);
 
             var download = downloads.First();
             Assert.NotNull(download);

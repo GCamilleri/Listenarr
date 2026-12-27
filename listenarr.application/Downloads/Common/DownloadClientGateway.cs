@@ -97,6 +97,30 @@ namespace Listenarr.Application.Downloads.Common
             return [.. await Task.WhenAll(tasks)];
         }
 
+        public async Task<DownloadClientQueueSnapshot> GetQueueSnapshotAsync(DownloadClientConfiguration client, CancellationToken ct = default)
+        {
+            var adapter = ResolveAdapter(client);
+            var snapshot = await adapter.GetQueueSnapshotAsync(client, ct);
+            var tasks = snapshot.Items.Select(item => TranslateQueueItemPathsAsync(client, item));
+            return snapshot with { Items = [.. await Task.WhenAll(tasks)] };
+        }
+
+        public async Task<List<QueueItem>> GetTrackedQueueItemsAsync(DownloadClientConfiguration client, List<Download> downloads, CancellationToken ct = default)
+        {
+            var ids = downloads
+                .SelectMany(download => DownloadQueueMetadataMatcher.GetKnownClientItemIds(download.Metadata))
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (ids.Count == 0)
+            {
+                return [];
+            }
+
+            var adapter = ResolveAdapter(client);
+            return await adapter.GetTrackedQueueAsync(client, ids, ct);
+        }
+
         public async Task<bool> MarkItemAsImportedAsync(DownloadClientConfiguration client, Download download, CancellationToken ct = default)
         {
             if (client == null)
@@ -137,6 +161,28 @@ namespace Listenarr.Application.Downloads.Common
             var adapter = ResolveAdapter(client);
             var item = await adapter.GetImportItemAsync(client, download, queueItem, null, ct);
 
+            // Completion does not release ownership of torrent payloads. Reuse the
+            // typed adapter's seed-limit policy rather than infer it from queue status.
+            item.CanMoveFiles = null;
+            var externalId = download.GetExternalId();
+            if (client.IsEnabled && !item.IsStaleSnapshot && !string.IsNullOrWhiteSpace(externalId))
+            {
+                try
+                {
+                    var liveItems = await adapter.GetItemsAsync(client, ct);
+                    var matches = liveItems.Where(candidate => string.Equals(
+                        candidate.DownloadId, externalId, StringComparison.OrdinalIgnoreCase)).ToList();
+                    if (matches.Count == 1 && matches[0].Status == DownloadItemStatus.Completed)
+                    {
+                        item.CanMoveFiles = matches[0].CanMoveFiles;
+                    }
+                }
+                catch (Exception exception) when (exception is not (OperationCanceledException or OutOfMemoryException or StackOverflowException))
+                {
+                    logger.LogWarning("Client movement permission is unavailable for download {DownloadId}; sources will be retained. Failure={Failure}", download.Id, ExceptionLogDiagnostics.Describe(exception));
+                }
+            }
+
             return await TranslateQueueItemPathsAsync(client, item);
         }
 
@@ -145,7 +191,7 @@ namespace Listenarr.Application.Downloads.Common
             var ids = GetExternalIds(downloads);
             if (ids.Count == 0)
             {
-                return downloads;
+                return [];
             }
 
             var adapter = ResolveAdapter(client);
@@ -168,6 +214,7 @@ namespace Listenarr.Application.Downloads.Common
             var tasks = items.Select(item => TranslateQueueItemPathsAsync(client, item));
             items = [.. await Task.WhenAll(tasks)];
 
+            var updatedIds = new HashSet<string>(StringComparer.Ordinal);
             foreach (QueueItem item in items)
             {
                 var download = downloads.FirstOrDefault(d =>
@@ -178,14 +225,10 @@ namespace Listenarr.Application.Downloads.Common
                 }
 
                 logger.LogDebug(
-                    "Found matching download client item for {DownloadId}: {Title} (ExternalId: {ExternalId}, Status: {Status}, Progress: {Progress:F2}, LocalPath: {LocalPath}, ContentPath: {ContentPath})",
+                    "Found matching download client item for {DownloadId} (Status: {Status}, Progress: {Progress:F2})",
                     download.Id,
-                    item.Title,
-                    item.Id,
                     item.Status,
-                    item.Progress,
-                    item.LocalPath,
-                    item.ContentPath);
+                    item.Progress);
 
                 var hasReliableSize = item.Size > 0 && item.Downloaded >= 0;
                 var amountLeft = hasReliableSize
@@ -203,10 +246,13 @@ namespace Listenarr.Application.Downloads.Common
                     isExplicitCompletedState,
                     item.Status);
 
-                download = QueueItemConverter.UpdateFromQueueItem(download, item);
+                QueueItemConverter.UpdateFromQueueItem(download, item);
+                updatedIds.Add(download.Id);
             }
 
-            return downloads;
+            // An absent job has no new telemetry. Writing its snapshot back could
+            // overwrite status or identifiers saved while the poll was in flight.
+            return downloads.Where(download => updatedIds.Contains(download.Id)).ToList();
         }
 
         /// <summary>
@@ -286,7 +332,7 @@ namespace Listenarr.Application.Downloads.Common
                         LogMissingSourceFiles(
                             client,
                             item,
-                            $"content path scanning failed with path {item.ContentPath}",
+                            "content path scanning failed",
                             exception);
                         item.SourceFiles = [];
                     }
@@ -335,9 +381,9 @@ namespace Listenarr.Application.Downloads.Common
             catch (Exception exception) when (exception is not (OperationCanceledException or OutOfMemoryException or StackOverflowException))
             {
                 logger.LogDebug(
-                    exception,
-                    "Failed to resolve download source file semantics for {Path}",
-                    LogRedaction.SanitizeFilePath(boundary));
+                    "Failed to resolve download source file semantics for {Path}. Failure={Failure}",
+                    LogRedaction.SanitizeFilePath(boundary),
+                    ExceptionLogDiagnostics.Describe(exception));
                 return StringComparer.Ordinal;
             }
         }
@@ -371,11 +417,10 @@ namespace Listenarr.Application.Downloads.Common
             }
 
             logger.LogWarning(
-                exception,
-                "Download client {ClientId} reported no source files and {Reason} for item {Title}",
+                "Download client {ClientId} reported no source files and {Reason}. Failure={Failure}",
                 client.Id,
                 reason,
-                item.Title);
+                exception is null ? null : ExceptionLogDiagnostics.Describe(exception));
         }
 
         internal static bool IsImportSourceExpectedStatus(string? status)

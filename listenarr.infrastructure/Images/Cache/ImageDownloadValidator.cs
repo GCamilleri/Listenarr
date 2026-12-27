@@ -38,7 +38,7 @@ namespace Listenarr.Infrastructure.Images.Cache
         {
             if (!TryValidateExternalImageUrl(imageUrl, out var validationReason))
             {
-                throw new InvalidOperationException($"Blocked image URL: {validationReason}");
+                throw new ImageUrlBlockedException($"Blocked image URL: {validationReason}");
             }
 
             var currentUri = new Uri(imageUrl);
@@ -49,16 +49,19 @@ namespace Listenarr.Infrastructure.Images.Cache
                 if (!TryValidateExternalImageUri(currentUri, out var uriValidationReason))
                 {
                     response?.Dispose();
-                    throw new InvalidOperationException($"Blocked image URL: {uriValidationReason}");
+                    throw new ImageUrlBlockedException($"Blocked image URL: {uriValidationReason}");
                 }
 
                 if (!await TryValidateResolvedExternalImageUriAsync(currentUri))
                 {
                     response?.Dispose();
-                    throw new InvalidOperationException("Blocked image URL: DNS resolved to private or loopback address");
+                    throw new ImageUrlBlockedException("Blocked image URL: DNS resolved to private or loopback address");
                 }
 
-                response = await _httpClient.GetAsync(currentUri, HttpCompletionOption.ResponseHeadersRead);
+                using var request = new HttpRequestMessage(HttpMethod.Get, currentUri);
+                HttpDiagnosticContext.Create(HttpDiagnosticOperation.ImageDownload, null).Apply(request);
+                response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+                _logger.LogDebug("Image download response: Status={StatusCode} RedirectCount={RedirectCount}", (int)response.StatusCode, redirectCount);
 
                 if (IsRedirectStatusCode(response.StatusCode))
                 {
@@ -66,13 +69,13 @@ namespace Listenarr.Infrastructure.Images.Cache
                     response.Dispose();
                     if (location == null)
                     {
-                        throw new InvalidOperationException("Blocked image redirect without a Location header");
+                        throw new ImageUrlBlockedException("Blocked image redirect without a Location header");
                     }
 
                     var nextUri = location.IsAbsoluteUri ? location : new Uri(currentUri, location);
                     if (!TryValidateExternalImageUri(nextUri, out var redirectValidationReason))
                     {
-                        throw new InvalidOperationException($"Blocked image redirect: {redirectValidationReason}");
+                        throw new ImageUrlBlockedException($"Blocked image redirect: {redirectValidationReason}");
                     }
 
                     currentUri = nextUri;
@@ -83,13 +86,13 @@ namespace Listenarr.Infrastructure.Images.Cache
                 if (!TryValidateExternalImageUri(finalUri, out var finalValidationReason))
                 {
                     response.Dispose();
-                    throw new InvalidOperationException($"Blocked final image URL: {finalValidationReason}");
+                    throw new ImageUrlBlockedException($"Blocked final image URL: {finalValidationReason}");
                 }
 
                 if (!await TryValidateResolvedExternalImageUriAsync(finalUri))
                 {
                     response.Dispose();
-                    throw new InvalidOperationException("Blocked final image URL: DNS resolved to private or loopback address");
+                    throw new ImageUrlBlockedException("Blocked final image URL: DNS resolved to private or loopback address");
                 }
 
                 return (response, finalUri);
@@ -124,7 +127,7 @@ namespace Listenarr.Infrastructure.Images.Cache
             if (!string.Equals(uri.Scheme, "http", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
             {
-                reason = $"Unsupported URL scheme '{uri.Scheme}'";
+                reason = "Unsupported URL scheme";
                 return false;
             }
 
@@ -134,7 +137,7 @@ namespace Listenarr.Infrastructure.Images.Cache
                 return false;
             }
 
-            var host = uri.Host ?? string.Empty;
+            var host = uri.DnsSafeHost ?? string.Empty;
             if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
                 || host.EndsWith(".local", StringComparison.OrdinalIgnoreCase)
                 || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
@@ -143,9 +146,9 @@ namespace Listenarr.Infrastructure.Images.Cache
                 return false;
             }
 
-            if (IPAddress.TryParse(host, out var ip) && IsPrivateOrLoopback(ip))
+            if (IPAddress.TryParse(host, out var ip) && SecurityRequestUtils.IsBlockedOutboundAddress(ip))
             {
-                reason = "Private or loopback IP targets are not allowed";
+                reason = "Non-public IP targets are not allowed";
                 return false;
             }
 
@@ -156,7 +159,7 @@ namespace Listenarr.Infrastructure.Images.Cache
         {
             try
             {
-                var host = uri.Host;
+                var host = uri.DnsSafeHost;
                 if (string.IsNullOrWhiteSpace(host))
                 {
                     return false;
@@ -164,23 +167,21 @@ namespace Listenarr.Infrastructure.Images.Cache
 
                 if (IPAddress.TryParse(host, out var ip))
                 {
-                    return !IsPrivateOrLoopback(ip);
+                    return !SecurityRequestUtils.IsBlockedOutboundAddress(ip);
                 }
 
                 var addresses = await Dns.GetHostAddressesAsync(host);
                 if (addresses == null || addresses.Length == 0)
                 {
-                    _logger.LogWarning("Blocked image URL because DNS resolution returned no addresses: {Host}", LogRedaction.SanitizeText(host));
+                    _logger.LogWarning("Blocked image URL because DNS resolution returned no addresses");
                     return false;
                 }
 
-                var privateOrLoopback = addresses.FirstOrDefault(IsPrivateOrLoopback);
-                if (privateOrLoopback != null)
+                var blockedAddress = addresses.FirstOrDefault(SecurityRequestUtils.IsBlockedOutboundAddress);
+                if (blockedAddress != null)
                 {
                     _logger.LogWarning(
-                        "Blocked image URL because DNS resolved to private/loopback address. Host={Host}, Address={Address}",
-                        LogRedaction.SanitizeText(host),
-                        privateOrLoopback);
+                        "Blocked image URL because DNS resolved to a non-public address");
                     return false;
                 }
 
@@ -188,13 +189,13 @@ namespace Listenarr.Infrastructure.Images.Cache
             }
             catch (SocketException ex)
             {
-                _logger.LogWarning(ex, "Blocked image URL because DNS resolution failed for host {Host}", LogRedaction.SanitizeText(uri.Host));
-                return false;
+                _logger.LogWarning("Image URL DNS resolution failed: SocketError={SocketError}", ex.SocketErrorCode);
+                throw new HttpRequestException($"DNS resolution failed while validating image URL for host {uri.Host}.", ex);
             }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
             {
-                _logger.LogWarning(ex, "Blocked image URL due to unexpected DNS validation error for host {Host}", LogRedaction.SanitizeText(uri.Host));
-                return false;
+                _logger.LogWarning("Image URL DNS validation failed ({ExceptionType})", ex.GetType().Name);
+                throw new HttpRequestException($"DNS validation failed for image host {uri.Host}.", ex);
             }
         }
 
@@ -207,35 +208,72 @@ namespace Listenarr.Infrastructure.Images.Cache
                 || (int)statusCode == 308;
         }
 
-        private static bool IsPrivateOrLoopback(IPAddress ip)
+        /// <summary>
+        /// Resolves the target host again at connect time, rejects private or loopback results,
+        /// and connects to a validated address so DNS rebinding cannot reach a blocked network.
+        /// </summary>
+        public static async ValueTask<Stream> ConnectToValidatedAddressAsync(
+            SocketsHttpConnectionContext context,
+            CancellationToken cancellationToken)
         {
-            if (ip.IsIPv4MappedToIPv6)
+            var host = context.DnsEndPoint.Host;
+            var port = context.DnsEndPoint.Port;
+            if (host.StartsWith('[') && host.EndsWith(']'))
             {
-                ip = ip.MapToIPv4();
+                host = host[1..^1];
             }
 
-            if (IPAddress.IsLoopback(ip)) return true;
+            var addresses = IPAddress.TryParse(host, out var literal)
+                ? [literal]
+                : await Dns.GetHostAddressesAsync(host, cancellationToken);
 
-            if (ip.AddressFamily == AddressFamily.InterNetwork)
+            if (addresses.Length == 0)
             {
-                var b = ip.GetAddressBytes();
-                if (b[0] == 10) return true;
-                if (b[0] == 127) return true;
-                if (b[0] == 169 && b[1] == 254) return true;
-                if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return true;
-                if (b[0] == 192 && b[1] == 168) return true;
-                return false;
+                throw new HttpRequestException($"DNS resolution returned no addresses while connecting to image host {host}.");
             }
 
-            if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+            var blocked = addresses.FirstOrDefault(SecurityRequestUtils.IsBlockedOutboundAddress);
+            if (blocked != null)
             {
-                if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal) return true;
-                var b = ip.GetAddressBytes();
-                if (b.Length > 0 && (b[0] & 0xFE) == 0xFC) return true;
-                return false;
+                throw new HttpRequestException(
+                    $"Blocked image connection to {host}: address is not public ({blocked}).");
             }
 
-            return false;
+            Exception? lastError = null;
+            foreach (var address in addresses)
+            {
+                var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp)
+                {
+                    NoDelay = true
+                };
+
+                try
+                {
+                    await socket.ConnectAsync(new IPEndPoint(address, port), cancellationToken);
+                    return new NetworkStream(socket, ownsSocket: true);
+                }
+                catch (OperationCanceledException)
+                {
+                    socket.Dispose();
+                    throw;
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException && ex is not StackOverflowException)
+                {
+                    socket.Dispose();
+                    lastError = ex;
+                }
+            }
+
+            throw new HttpRequestException(
+                $"Failed to connect to image host {host} on port {port}.",
+                lastError);
+        }
+    }
+
+    internal sealed class ImageUrlBlockedException : InvalidOperationException
+    {
+        public ImageUrlBlockedException(string message) : base(message)
+        {
         }
     }
 }

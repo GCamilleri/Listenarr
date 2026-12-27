@@ -109,6 +109,33 @@
         </select>
       </FormRow>
 
+      <div class="enrichment-group" role="group" aria-labelledby="file-metadata-enrichment-label">
+        <span id="file-metadata-enrichment-label" class="form-row-label">
+          File Metadata Enrichment
+        </span>
+        <CheckboxCard
+          :modelValue="false"
+          disabled
+          title="Enable metadata enrichment"
+          description="Tags independent files, including copy fallbacks, and skips actual hardlinks. Not available yet."
+        />
+        <div class="enrichment-nested">
+          <CheckboxCard
+            :modelValue="false"
+            disabled
+            title="Include hardlinked files"
+            description="Requires metadata enrichment. Not available yet."
+          />
+          <p class="enrichment-warning">
+            <PhWarning :size="16" />
+            <span>
+              A hardlinked library entry and its download source share the same bytes, so tagging
+              changes both. That may disrupt torrent verification or seeding.
+            </span>
+          </p>
+        </div>
+      </div>
+
       <FormRow
         label="Import Blacklist Extensions"
         help="Extensions to skip during library import and completed-download import. Separate values with commas or new lines, for example: .nfo, .sfv, .jpg"
@@ -149,7 +176,7 @@
               <li><code>{Title}</code> - Book title</li>
               <li><code>{Subtitle}</code> - Book subtitle</li>
               <li>
-                <code>{TitleWithSubtitle}</code> - Title and subtitle joined as "Title: Subtitle"
+                <code>{TitleWithSubtitle}</code> - Title and subtitle, saved as "Title - Subtitle"
               </li>
               <li><code>{Edition}</code> - User-defined edition label</li>
               <li><code>{Publisher}</code> - Publisher name</li>
@@ -176,7 +203,7 @@
               <li><code>{Title}</code> - Book title</li>
               <li><code>{Subtitle}</code> - Book subtitle</li>
               <li>
-                <code>{TitleWithSubtitle}</code> - Title and subtitle joined as "Title: Subtitle"
+                <code>{TitleWithSubtitle}</code> - Title and subtitle, saved as "Title - Subtitle"
               </li>
               <li><code>{Edition}</code> - User-defined edition label</li>
               <li><code>{Publisher}</code> - Publisher name</li>
@@ -216,6 +243,7 @@ import type { ApplicationSettings } from '@/types'
 import { ref, computed } from 'vue'
 import { PhFolder, PhQuestion, PhX, PhWarning } from '@phosphor-icons/vue'
 import FormRow from '@/components/settings/FormRow.vue'
+import CheckboxCard from '@/components/settings/CheckboxCard.vue'
 
 const props = defineProps<{ settings: Partial<ApplicationSettings> }>()
 const emit = defineEmits<{
@@ -259,58 +287,33 @@ function applyPattern(
 ): string {
   if (!pattern) return ''
 
-  let result = pattern
+  const render = (part?: number) =>
+    pattern.replace(/\{(\w+)(?::([^}]+))?\}/gi, (match, name: string, format?: string) => {
+      const key = (Object.keys(sampleVariables) as (keyof typeof sampleVariables)[]).find(
+        (candidate) => candidate.toLowerCase() === name.toLowerCase(),
+      )
+      if (!key) return match
+      const numbered = key === 'DiskNumber' || key === 'ChapterNumber'
+      const value = numbered && part !== undefined ? String(part) : sampleVariables[key]
+      return format && /^0+$/.test(format) && /^\d+$/.test(value)
+        ? value.padStart(format.length, '0')
+        : value
+    })
 
-  // Replace all variables with sample values
-  for (const [key, value] of Object.entries(sampleVariables)) {
-    if (key === 'DiskNumber' || key === 'ChapterNumber' || key === 'SeriesNumber') {
-      // Handle zero-padding for disk, chapter, and series numbers using the sample value
-      // Token matching is case-insensitive on the server, so the preview matches it.
-      const paddedRegex = new RegExp(`\\{${key}:00\\}`, 'gi')
-      const paddedSample = value.toString().padStart(2, '0')
-      result = result.replace(paddedRegex, paddedSample)
-      result = result.replace(new RegExp(`\\{${key}\\}`, 'gi'), value)
-    } else {
-      const regex = new RegExp(`\\{${key}\\}`, 'gi')
-      result = result.replace(regex, value)
-    }
-  }
+  const result = render()
 
   // For multi-file preview, show how files would be named
   if (type === 'file' && multiFile) {
     // Check if pattern includes DiskNumber or ChapterNumber for uniqueness
-    const hasDiskNumber = pattern.includes('{DiskNumber')
-    const hasChapterNumber = pattern.includes('{ChapterNumber')
+    const hasNumber = /\{(?:DiskNumber|ChapterNumber)(?::[^}]+)?\}/i.test(pattern)
 
-    if (!hasDiskNumber && !hasChapterNumber) {
+    if (!hasNumber) {
       // Pattern doesn't differentiate files - show warning
       return `⚠️ ${result}.ext (all files would have the same name!)`
     }
 
-    // Generate unique filenames by simulating different disk/chapter numbers
-    let file1 = result
-    let file2 = result
-    const file3 = result
-
-    // Replace DiskNumber variants
-    if (hasDiskNumber) {
-      const diskSample = sampleVariables.DiskNumber.toString().padStart(2, '0')
-      const diskRegex = new RegExp(diskSample, 'g')
-      file1 = file1.replace(diskRegex, '01')
-      file2 = file2.replace(diskRegex, '02')
-      // file3 already contains the sample value for the third file — no-op replacement removed
-    }
-
-    // Replace ChapterNumber variants
-    if (hasChapterNumber) {
-      const chapterSample = sampleVariables.ChapterNumber.toString().padStart(2, '0')
-      const chapterRegex = new RegExp(chapterSample, 'g')
-      file1 = file1.replace(chapterRegex, '01')
-      file2 = file2.replace(chapterRegex, '02')
-      // file3 already contains the sample value for the third file — no-op replacement removed
-    }
-
-    return `${file1}.ext, ${file2}.ext, ${file3}.ext...`
+    // Render each sample from the original tokens. Never replace digit strings in other metadata.
+    return [1, 2, 3].map((part) => `${render(part)}.ext`).join(', ') + '...'
   }
 
   return result
@@ -413,6 +416,36 @@ h3 svg {
   outline: none;
   border-color: var(--brand-500);
   box-shadow: 0 0 0 3px rgba(77, 171, 247, 0.08);
+}
+
+.enrichment-group {
+  margin-bottom: 1.25rem;
+}
+
+.enrichment-group .form-row-label {
+  display: block;
+  margin-bottom: 0.5rem;
+  font-weight: 500;
+  color: #fff;
+}
+
+.enrichment-nested {
+  margin-left: 1.75rem;
+}
+
+.enrichment-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin: 0.5rem 0 0 0;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: #ffb74d;
+}
+
+.enrichment-warning svg {
+  flex-shrink: 0;
+  margin-top: 0.15rem;
 }
 
 .form-group {

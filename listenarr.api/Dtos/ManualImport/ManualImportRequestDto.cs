@@ -37,9 +37,9 @@ namespace Listenarr.Api.Dtos.ManualImport
         public bool CleanupEmptySourceFolders { get; set; }
 
         /// <summary>
-        /// Allows registering these files against an audiobook that already tracks files in
-        /// a different folder. Off by default: an unintended merge folds two books into one
-        /// library entry and repoints the folder, which nothing later undoes.
+        /// Allows adding files to an audiobook that already has files when nothing in the
+        /// new files shows that they are the same book. Off by default, because a wrong
+        /// match would mix two books in one folder.
         /// </summary>
         [JsonPropertyName("allowMergeIntoExistingAudiobook")]
         public bool AllowMergeIntoExistingAudiobook { get; set; }

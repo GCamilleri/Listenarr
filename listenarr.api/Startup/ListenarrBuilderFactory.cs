@@ -29,18 +29,8 @@ public static class ListenarrBuilderFactory
         ILogEventSink realtimeLogSink,
         IFileSystem fileSystem)
     {
-        var contentRootPath = ResolveContentRootPath();
         var environmentName = ResolveEnvironmentName();
-
-        if (string.Equals("Test", environmentName, StringComparison.Ordinal))
-        {
-            var testContentRootPath = Path.Combine(Path.GetTempPath(), "ListenarrTests");
-            fileSystem.CreateDirectory(testContentRootPath);
-            Environment.SetEnvironmentVariable("LISTENARR_CONTENT_ROOT", testContentRootPath);
-            contentRootPath = testContentRootPath;
-        }
-
-        contentRootPath = ApplyContentRootOverride(contentRootPath, fileSystem);
+        var contentRootPath = ResolveContentRootPath(args, environmentName, fileSystem);
 
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
@@ -87,8 +77,25 @@ public static class ListenarrBuilderFactory
         return environmentName;
     }
 
-    private static string ResolveContentRootPath()
-        => AppContext.BaseDirectory;
+    /// <summary>The host setting a test host sets (UseSetting) to get a content root of its own.</summary>
+    public const string TestContentRootKey = "Listenarr:TestContentRoot";
+
+    internal static string ResolveContentRootPath(string[] args, string environmentName, IFileSystem fileSystem)
+    {
+        if (string.Equals("Test", environmentName, StringComparison.Ordinal))
+        {
+            // Test hosts run in parallel; ones sharing a root could read appsettings.json while another
+            // writes it. Each passes its own root; the shared one is the fallback for the others.
+            var testContentRootPath = new ConfigurationBuilder().AddCommandLine(args).Build()[TestContentRootKey];
+            testContentRootPath = string.IsNullOrWhiteSpace(testContentRootPath)
+                ? Path.Combine(Path.GetTempPath(), "ListenarrTests")
+                : Path.GetFullPath(testContentRootPath);
+            fileSystem.CreateDirectory(testContentRootPath);
+            return testContentRootPath;
+        }
+
+        return ApplyContentRootOverride(AppContext.BaseDirectory, fileSystem);
+    }
 
     private static string ApplyContentRootOverride(string contentRootPath, IFileSystem fileSystem)
     {
@@ -155,25 +162,75 @@ public static class ListenarrBuilderFactory
         }
     }
 
+    /// <summary>
+    /// Parses a log level string into a <see cref="LogEventLevel"/>, mapping common aliases
+    /// such as 'Trace' to Verbose and 'Critical' to Fatal (Issue #996).
+    /// </summary>
+    internal static bool TryParseLogLevel(string? value, out LogEventLevel level)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            level = default;
+            return false;
+        }
+
+        var trimmed = value.Trim();
+        if (string.Equals(trimmed, "Trace", StringComparison.OrdinalIgnoreCase))
+        {
+            level = LogEventLevel.Verbose;
+            return true;
+        }
+
+        if (string.Equals(trimmed, "Critical", StringComparison.OrdinalIgnoreCase))
+        {
+            level = LogEventLevel.Fatal;
+            return true;
+        }
+
+        return Enum.TryParse<LogEventLevel>(trimmed, ignoreCase: true, out level);
+    }
+
+    /// <summary>
+    /// Resolves the minimum log level from environment variables and configuration,
+    /// emitting diagnostic warnings when unrecognized levels are provided (Issue #996).
+    /// </summary>
+    internal static LogEventLevel ResolveMinimumLevel(
+        string? logLevelEnv,
+        string? configLevel,
+        Action<string>? warningLogger = null)
+    {
+        var warn = warningLogger ?? (msg => Console.WriteLine(msg));
+
+        if (!string.IsNullOrWhiteSpace(logLevelEnv))
+        {
+            if (TryParseLogLevel(logLevelEnv, out var envLevel))
+            {
+                return envLevel;
+            }
+
+            warn($"[Listenarr] Warning: Unrecognized log level '{logLevelEnv}' in LISTENARR_LOG_LEVEL. Accepted levels: Verbose (or Trace), Debug, Information, Warning, Error, Fatal (or Critical).");
+        }
+
+        if (!string.IsNullOrWhiteSpace(configLevel))
+        {
+            if (TryParseLogLevel(configLevel, out var cfgLevel))
+            {
+                return cfgLevel;
+            }
+
+            warn($"[Listenarr] Warning: Unrecognized log level '{configLevel}' in configuration. Accepted levels: Verbose (or Trace), Debug, Information, Warning, Error, Fatal (or Critical).");
+        }
+
+        return LogEventLevel.Information;
+    }
+
     private static void ConfigureSerilog(WebApplicationBuilder builder, ILogEventSink realtimeLogSink)
     {
         var logFilePath = Path.Join(builder.Environment.ContentRootPath, "config", "logs", "listenarr-.log");
         var logLevelEnv = Environment.GetEnvironmentVariable("LISTENARR_LOG_LEVEL");
         var configLevel = builder.Configuration["Serilog:MinimumLevel:Default"] ?? builder.Configuration["Logging:LogLevel:Default"];
 
-        LogEventLevel minimumLevel;
-        if (!string.IsNullOrWhiteSpace(logLevelEnv) && Enum.TryParse<LogEventLevel>(logLevelEnv, ignoreCase: true, out var parsedFromEnv))
-        {
-            minimumLevel = parsedFromEnv;
-        }
-        else if (!string.IsNullOrWhiteSpace(configLevel) && Enum.TryParse<LogEventLevel>(configLevel, ignoreCase: true, out var parsedFromConfig))
-        {
-            minimumLevel = parsedFromConfig;
-        }
-        else
-        {
-            minimumLevel = LogEventLevel.Information;
-        }
+        var minimumLevel = ResolveMinimumLevel(logLevelEnv, configLevel);
 
         Log.Logger = new LoggerConfiguration()
             .Enrich.FromLogContext()
@@ -185,12 +242,12 @@ public static class ListenarrBuilderFactory
             .MinimumLevel.Override("System", LogEventLevel.Warning)
             .MinimumLevel.Override("Microsoft.EntityFrameworkCore", LogEventLevel.Warning)
             .MinimumLevel.Override("Microsoft.EntityFrameworkCore.Database.Command", LogEventLevel.Warning)
-            .WriteTo.Console(outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] [{SourceContext}] {Message:lj}{NewLine}{Exception}")
+            .WriteTo.Console(outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] [{SourceContext}] {ServerTraceId} {Message:lj}{NewLine}{Exception}")
             .WriteTo.File(
                 logFilePath,
                 rollingInterval: RollingInterval.Day,
                 retainedFileCountLimit: 5,
-                outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] [{SourceContext}] {Message:lj}{NewLine}{Exception}")
+                outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] [{SourceContext}] {ServerTraceId} {Message:lj}{NewLine}{Exception}")
             .WriteTo.Sink(realtimeLogSink)
             .CreateLogger();
 

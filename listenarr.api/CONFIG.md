@@ -16,6 +16,7 @@ config/
 |   `-- images/
 |       |-- authors/
 |       |-- library/
+|       |-- negative/
 |       |-- series/
 |       `-- temp/
 |-- database/
@@ -46,6 +47,7 @@ Stores cached book cover, author, and series images:
 - `library/` - Permanent book cover cache.
 - `authors/` - Permanent author image cache.
 - `series/` - Permanent series image cache.
+- `negative/` - Empty marker files that remember completed no-image provider lookups for 24 hours, scoped by identifier and region. Provider errors and transient candidate download failures remain retryable. Successful caching or image deletion clears all markers for the identifier; daily cleanup removes expired markers.
 
 ### database/
 
@@ -59,7 +61,7 @@ Contains ASP.NET Core data protection keys used for authentication cookies and r
 
 ### ffmpeg/
 
-Contains downloaded FFmpeg/FFprobe binaries and associated license notices.
+Optional. ffprobe ships with the application as a NuGet-provided binary; an `ffprobe` (or `ffprobe.exe`) placed here is used only when no packaged binary matches the running platform. Nothing is downloaded here. Older releases downloaded ffprobe into this directory on every platform; such a copy is ignored while a packaged one exists.
 
 ### logs/
 
@@ -101,3 +103,13 @@ Example `config/appsettings/appsettings.json`:
 ## Logging Configuration
 
 Set `LISTENARR_LOG_LEVEL` for runtime overrides, or edit `config/appsettings/appsettings.json` under the active content root and set `Serilog:MinimumLevel:Default` or `Logging:LogLevel:Default`.
+
+Accepted log levels are: `Verbose` (or `Trace`), `Debug`, `Information`, `Warning`, `Error`, `Fatal` (or `Critical`).
+Log level parsing is case-insensitive. If an unrecognized log level is specified, a startup warning is logged to the console and the level falls back to the underlying configuration or `Information`.
+
+### Credential-safe integration diagnostics
+
+Debug logging records HTTP pipeline method, outcome, status and elapsed time. Trace (Verbose) also records transport attempts inside the retry pipeline and approved integration-specific fields. For integrations with a source-aware diagnostic policy, destinations include the recognized route template; unknown path segments, URL userinfo, query contents and fragments are omitted. For requests without that policy, the generic HTTP logger does not guess whether the destination contains credentials.
+
+The existing `Listenarr:EnableRequestBodyLogging` setting enables request-body metadata such as content length, not a raw payload dump. Selected operations emit structured diagnostics after their input has already been interpreted. Unknown webhook destinations omit their entire authority; known providers retain fixed endpoint diagnostics.
+Debug and Trace do not enable raw passwords, API keys, tokens, cookies or arbitrary request/response bodies. Failure diagnostics use safe error metadata instead of remote exception messages. Downloaded logs replace recognizable network addresses with numbered host aliases that are consistent within each export, omit unknown URL paths and query strings, and mask Data Protection key identifiers. Ports and recognized diagnostic routes remain visible. When authentication is enabled, log history, exports and the live log hub require an administrator session or API key. The in-app log viewer and stored log files retain the original entries. Log downloads read a fixed snapshot incrementally and stage only the anonymized output in a private temporary stream that is discarded when the download completes. Historical log files are not rewritten; review old logs before sharing them and rotate credentials that may have been exposed in earlier versions.

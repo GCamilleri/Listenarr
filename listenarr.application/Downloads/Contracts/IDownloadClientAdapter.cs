@@ -69,6 +69,16 @@ namespace Listenarr.Application.Downloads.Contracts
         Task<List<QueueItem>> GetQueueAsync(DownloadClientConfiguration client, CancellationToken ct = default);
 
         /// <summary>
+        /// Fetch the full live queue snapshot and say whether every reported item is in it.
+        /// Default implementation treats <see cref="GetQueueAsync(DownloadClientConfiguration, CancellationToken)"/>
+        /// as complete, for clients that do not skip items they cannot read.
+        /// </summary>
+        /// <param name="client">Download client configuration</param>
+        /// <param name="ct"></param>
+        async Task<DownloadClientQueueSnapshot> GetQueueSnapshotAsync(DownloadClientConfiguration client, CancellationToken ct = default)
+            => DownloadClientQueueSnapshot.Complete(await GetQueueAsync(client, ct));
+
+        /// <summary>
         /// Given a list of IDs, fetch updates from the given client
         /// </summary>
         /// <param name="client">Download client configuration</param>
@@ -76,6 +86,17 @@ namespace Listenarr.Application.Downloads.Contracts
         /// <param name="ct"></param>
         /// <returns>List of updated values for the given IDs</returns>
         Task<List<QueueItem>> GetQueueAsync(DownloadClientConfiguration client, List<string> ids, CancellationToken ct = default);
+
+        /// <summary>
+        /// Look up tracked items by ID without the client's configured category, so a
+        /// tracked job stays visible after its category changes. Orphan cleanup uses it
+        /// to confirm an item is gone. A failed lookup throws.
+        /// </summary>
+        /// <param name="client">Download client configuration</param>
+        /// <param name="ids">Client item IDs of tracked downloads</param>
+        /// <param name="ct"></param>
+        /// <returns>Identity-only items for cleanup membership, not progress, import, or action decisions.</returns>
+        Task<List<QueueItem>> GetTrackedQueueAsync(DownloadClientConfiguration client, List<string> ids, CancellationToken ct = default);
 
         Task<List<DownloadClientItem>> GetItemsAsync(DownloadClientConfiguration client, CancellationToken ct = default);
 

@@ -9,23 +9,6 @@ namespace Listenarr.Infrastructure.Library.Scanning
 {
     public partial class UnmatchedScanProcessor
     {
-        // "01 - ", "Track 01 - ", "1. "
-        private static readonly Regex LeadingTrackNumberPattern = new(
-            @"^(track\s*)?\d+[\s\-_\.]+",
-            RegexOptions.Compiled | RegexOptions.IgnoreCase);
-
-        // "- Part 1", "CD2", "Disc 2", "pt00"
-        private static readonly Regex TrailingPartKeywordPattern = new(
-            @"[\s\-_]*(part|cd|disc|chapter|pt)\s*\d+$",
-            RegexOptions.Compiled | RegexOptions.IgnoreCase);
-
-        // "The Hobbit - 01", "The Hobbit 30"
-        private static readonly Regex TrailingBareNumberPattern = new(
-            @"^(?<core>.*?)[\s\-_\.]+(?<number>\d+)$",
-            RegexOptions.Compiled);
-
-        private static readonly string[] SingleBookContainerExtensions = { ".m4b" };
-
         internal static List<List<string>> BuildGroupedFilesForFolder(
             IEnumerable<string> files,
             string folderPath,
@@ -197,141 +180,213 @@ namespace Listenarr.Infrastructure.Library.Scanning
                 FileUtils.NormalizeComparisonValue(tags?.Author));
         }
 
-        /// <summary>
-        /// Normalized form of a title with one trailing parenthesised qualifier removed,
-        /// so "Elantris (Unabridged)" can still meet "Elantris". Returns empty when there
-        /// is no such suffix, which keeps the tolerance bounded to that one shape.
-        /// </summary>
-        private static string StripParentheticalSuffix(string? title)
+        private static async Task<IReadOnlyDictionary<string, PathParsedMetadata>> ReadEmbeddedTagsForFilesAsync(
+            IEnumerable<string> files,
+            string ffprobePath,
+            FileSystemPathSemantics semantics,
+            IReadOnlyDictionary<string, string> fileObjectIdentities,
+            CancellationToken ct)
         {
-            if (string.IsNullOrWhiteSpace(title))
+            var result = new Dictionary<string, PathParsedMetadata>(semantics.Comparer);
+            foreach (var file in files)
             {
-                return string.Empty;
-            }
-
-            var stripped = Regex.Replace(title, @"\s*\([^()]*\)\s*$", string.Empty);
-            if (string.Equals(stripped, title, StringComparison.Ordinal))
-            {
-                return string.Empty;
-            }
-
-            return FileUtils.NormalizeComparisonValue(stripped);
-        }
-
-        private static bool TitlesAndAuthorsMatch(GroupCandidate left, GroupCandidate right)
-        {
-            return TitleKeysMatch(left, right)
-                && CompareAuthors(left.AuthorKey, right.AuthorKey) != AuthorCompatibility.Conflict;
-        }
-
-        /// <summary>
-        /// Exact normalized equality, plus the single bounded tolerance of a trailing
-        /// parenthesised qualifier. Substring containment used to be the test, which
-        /// merged "Wheel of Time 1" into "Wheel of Time 11".
-        /// </summary>
-        private static bool TitleKeysMatch(GroupCandidate left, GroupCandidate right)
-        {
-            if (string.IsNullOrWhiteSpace(left.TitleKey) || string.IsNullOrWhiteSpace(right.TitleKey))
-            {
-                return false;
-            }
-
-            if (string.Equals(left.TitleKey, right.TitleKey, StringComparison.Ordinal))
-            {
-                return true;
-            }
-
-            return KeysEqual(left.TitleKeyWithoutSuffix, right.TitleKey)
-                || KeysEqual(left.TitleKey, right.TitleKeyWithoutSuffix)
-                || KeysEqual(left.TitleKeyWithoutSuffix, right.TitleKeyWithoutSuffix);
-        }
-
-        private static bool KeysEqual(string left, string right) =>
-            !string.IsNullOrWhiteSpace(left)
-            && !string.IsNullOrWhiteSpace(right)
-            && string.Equals(left, right, StringComparison.Ordinal);
-
-        private enum AuthorCompatibility
-        {
-            Match,
-            Unknown,
-            Conflict
-        }
-
-        /// <summary>
-        /// A blank author is unknown, not compatible. Callers that used to read "true"
-        /// here treated "no information" as "same author".
-        /// </summary>
-        private static AuthorCompatibility CompareAuthors(string? leftAuthor, string? rightAuthor)
-        {
-            if (string.IsNullOrWhiteSpace(leftAuthor) || string.IsNullOrWhiteSpace(rightAuthor))
-            {
-                return AuthorCompatibility.Unknown;
-            }
-
-            return FileUtils.ValuesOverlap(leftAuthor, rightAuthor)
-                ? AuthorCompatibility.Match
-                : AuthorCompatibility.Conflict;
-        }
-
-        /// <summary>
-        /// True when every filename in the directory reads as one part of a single
-        /// ordered work: either they all carry a leading track number, or they all share
-        /// one stem and differ only by a trailing number. Single-file container formats
-        /// are excluded from the second rule, because "Mistborn 1.m4b" beside
-        /// "Mistborn 2.m4b" is a series sitting in one folder, not one book in two parts.
-        /// </summary>
-        private static bool IsSinglePartedBookDirectory(IReadOnlyCollection<string> files)
-        {
-            if (files.Count < 2)
-            {
-                return false;
-            }
-
-            var names = files
-                .Select(file => Path.GetFileNameWithoutExtension(file) ?? string.Empty)
-                .ToList();
-
-            if (names.All(name => LeadingTrackNumberPattern.IsMatch(name)))
-            {
-                return true;
-            }
-
-            if (files.All(file => SingleBookContainerExtensions.Contains(
-                    Path.GetExtension(file),
-                    StringComparer.OrdinalIgnoreCase)))
-            {
-                return false;
-            }
-
-            string? sharedCore = null;
-            var numbers = new List<int>(names.Count);
-            foreach (var name in names)
-            {
-                var withoutLeadingTrack = LeadingTrackNumberPattern.Replace(name, string.Empty);
-                var match = TrailingBareNumberPattern.Match(withoutLeadingTrack);
-                if (!match.Success)
+                var canonicalFile = FileSystemPathIdentity.Canonicalize(
+                    file,
+                    semantics.Syntax);
+                fileObjectIdentities.TryGetValue(
+                    canonicalFile,
+                    out var expectedPhysicalObjectIdentity);
+                if (string.Equals(
+                        expectedPhysicalObjectIdentity,
+                        ScanFileDiscovery.PinnedPathOnlyIdentity,
+                        StringComparison.Ordinal))
                 {
-                    return false;
+                    expectedPhysicalObjectIdentity = null;
                 }
 
-                var core = NormalizeGroupKey(match.Groups["core"].Value);
-                if (core.Length == 0
-                    || !int.TryParse(match.Groups["number"].Value, out var number))
+                using var lease =
+                    PinnedAudiobookFileRegistrationLease.OpenForMetadataRead(
+                        file,
+                        expectedPhysicalObjectIdentity);
+                result[file] = await PathMetadataParser.ReadEmbeddedTagsAsync(
+                    lease.MetadataPath,
+                    ffprobePath,
+                    ct);
+                if (!lease.MatchesCurrentPublication())
                 {
-                    return false;
+                    throw new InvalidOperationException(
+                        "The unmatched metadata candidate changed during embedded-tag extraction.");
                 }
-
-                sharedCore ??= core;
-                if (!string.Equals(sharedCore, core, StringComparison.Ordinal))
-                {
-                    return false;
-                }
-
-                numbers.Add(number);
             }
 
-            return numbers.Distinct().Count() == numbers.Count;
+            return result;
+        }
+
+        internal static async Task ApplyPinnedFolderMetadataAsync(
+            PathParsedMetadata target,
+            string bookFolder,
+            ScanFileDiscovery.EnumerationResult enumeration,
+            FileSystemPathSemantics semantics,
+            CancellationToken ct)
+        {
+            ArgumentNullException.ThrowIfNull(target);
+            if (string.IsNullOrWhiteSpace(bookFolder))
+            {
+                return;
+            }
+
+            var canonicalFolder = FileSystemPathIdentity.Canonicalize(
+                bookFolder,
+                semantics.Syntax);
+            enumeration.DirectoryObjectIdentities.TryGetValue(
+                canonicalFolder,
+                out var expectedDirectoryIdentity);
+            if (string.Equals(
+                    expectedDirectoryIdentity,
+                    ScanFileDiscovery.PinnedPathOnlyIdentity,
+                    StringComparison.Ordinal))
+            {
+                expectedDirectoryIdentity = null;
+            }
+
+            using var folder = PinnedDirectoryCreation.OpenPinnedHierarchyNoFollow(
+                bookFolder,
+                createMissing: false);
+            if (!string.IsNullOrWhiteSpace(expectedDirectoryIdentity)
+                && !folder.MatchesDirectoryObjectIdentity(
+                    expectedDirectoryIdentity))
+            {
+                throw new InvalidOperationException(
+                    "The unmatched metadata folder changed after filesystem enumeration.");
+            }
+            var expectedNamespaceChangeToken =
+                TryCapturePinnedFolderChangeToken(folder);
+            EnsurePinnedFolderMatches(
+                folder,
+                expectedDirectoryIdentity,
+                expectedNamespaceChangeToken);
+
+            var description = await TryReadPinnedTextFileAsync(
+                folder,
+                "desc.txt",
+                maxCharacters: 2000,
+                ct);
+            EnsurePinnedFolderMatches(
+                folder,
+                expectedDirectoryIdentity,
+                expectedNamespaceChangeToken);
+            if (!string.IsNullOrWhiteSpace(description))
+            {
+                target.Description = description.Trim();
+            }
+
+            var narrator = await TryReadPinnedTextFileAsync(
+                folder,
+                "reader.txt",
+                maxCharacters: 512,
+                ct);
+            EnsurePinnedFolderMatches(
+                folder,
+                expectedDirectoryIdentity,
+                expectedNamespaceChangeToken);
+            if (!string.IsNullOrWhiteSpace(narrator))
+            {
+                target.Narrator = narrator.Trim();
+            }
+
+            string[] visibleFiles;
+            try
+            {
+                visibleFiles = Directory.EnumerateFiles(folder.FullPath)
+                    .Select(Path.GetFileName)
+                    .Where(name => !string.IsNullOrWhiteSpace(name))
+                    .Cast<string>()
+                    .ToArray();
+            }
+            catch (Exception exception) when (exception is
+                IOException or UnauthorizedAccessException
+                    or System.ComponentModel.Win32Exception)
+            {
+                throw new InvalidOperationException(
+                    "The unmatched metadata folder became unavailable while locating its cover image.",
+                    exception);
+            }
+            EnsurePinnedFolderMatches(
+                folder,
+                expectedDirectoryIdentity,
+                expectedNamespaceChangeToken);
+
+            foreach (var fileName in visibleFiles)
+            {
+                if (!Path.GetFileNameWithoutExtension(fileName)
+                        .Contains("cover", StringComparison.OrdinalIgnoreCase)
+                    || !new[] { ".jpg", ".jpeg", ".png", ".webp" }
+                        .Contains(
+                            Path.GetExtension(fileName),
+                            StringComparer.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                using var cover = folder.TryOpenExistingFile(
+                    fileName,
+                    requireDeleteAccess: false);
+                if (cover == null || !cover.IsRegularFile() || !cover.VisiblePathMatches())
+                {
+                    continue;
+                }
+
+                EnsurePinnedFolderMatches(
+                    folder,
+                    expectedDirectoryIdentity,
+                    expectedNamespaceChangeToken);
+                target.CoverPath = cover.FullPath;
+                break;
+            }
+        }
+
+        private static async Task<string?> TryReadPinnedTextFileAsync(
+            PinnedDirectoryCreation.PinnedDirectoryAnchor folder,
+            string fileName,
+            int maxCharacters,
+            CancellationToken ct)
+        {
+            using var file = folder.TryOpenExistingFile(
+                fileName,
+                requireDeleteAccess: false);
+            if (file == null || !file.IsRegularFile() || !file.VisiblePathMatches())
+            {
+                return null;
+            }
+
+            await using var stream = file.OpenReadStream(
+                bufferSize: 4096,
+                asynchronous: false);
+            using var reader = new StreamReader(
+                stream,
+                detectEncodingFromByteOrderMarks: true,
+                leaveOpen: true);
+            var buffer = new char[maxCharacters + 1];
+            var totalRead = 0;
+            while (totalRead < buffer.Length)
+            {
+                var read = await reader.ReadAsync(
+                    buffer.AsMemory(totalRead, buffer.Length - totalRead),
+                    ct);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                totalRead += read;
+            }
+            if (!file.VisiblePathMatches() || !folder.VisiblePathMatches())
+            {
+                throw new InvalidOperationException(
+                    "The unmatched metadata sidecar changed while it was being read.");
+            }
+
+            return new string(buffer, 0, Math.Min(totalRead, maxCharacters));
         }
 
         private static void ApplyEmbeddedTags(PathParsedMetadata target, PathParsedMetadata tags)
@@ -348,15 +403,35 @@ namespace Listenarr.Infrastructure.Library.Scanning
 
         /// <summary>
         /// Extracts a normalized title stem from a filename for grouping purposes.
-        /// Strips leading track numbers, trailing Part/CD/Disc numbers, year and
-        /// series decorations in brackets. Files that resolve to the same stem are
-        /// treated as parts of the same audiobook. Returns the folder name as fallback
-        /// when the stem would otherwise be empty (for example purely numeric filenames).
+        /// Strips a trailing "N of M" index, leading track numbers, trailing
+        /// Part/CD/Disc numbers, year and series decorations in brackets. Files that
+        /// resolve to the same stem are treated as parts of the same audiobook. Returns
+        /// the folder name as fallback when the stem would otherwise be empty (for
+        /// example purely numeric filenames).
         /// </summary>
         private static string ExtractTitleStem(string filePath, string folderPath)
         {
             var name = Path.GetFileNameWithoutExtension(filePath);
 
+            // Strip a trailing "N of M" index: "Title 001 of 498", "Title - 3 of 12".
+            //
+            // This runs BEFORE the leading-track strip on purpose. A file named "001 of 498"
+            // with no title in it would otherwise lose its leading "001 " first, leaving
+            // "of 498" — a different stem in every file, and no longer numeric, so the
+            // folder-name fallback at the end never gets the chance to group them.
+            //
+            // Unlike a bare "(N)", this form carries its own total, so it usually says the
+            // file is one part of a set rather than one entry among separate works. A series
+            // word in front of it says the opposite: "Barsoom Book 1 of 6" is one work
+            // out of six in a boxed set, and collapsing that folder also denies it the
+            // embedded-tag pass, which only runs when filename grouping produced more than one
+            // group. So the index is left alone when Book, Bk, Vol or Volume introduces it,
+            // however it is punctuated: "Book 11", "Vol. 11", "Book #11", "Book011".
+            //
+            // N must not start after another digit. Otherwise the match can begin inside the
+            // number: in "Book 11 of 20" the "1 of 20" after "Book 1" is not introduced by the
+            // series word, so every "Book 1x of 20" would strip to the same "Book 1".
+            name = Regex.Replace(name, @"[\s\-_]*(?<!\d)(?<!\b(?:book|bk|vol|volume)[^\p{L}\d]*)\d+\s*of\s*\d+$", "", RegexOptions.IgnoreCase);
             // Strip leading track/disc number prefix: "01 - ", "Track 01 - ", "1. "
             name = LeadingTrackNumberPattern.Replace(name, "");
             // Strip trailing Part/CD/Disc/Chapter number: "- Part 1", "CD2", "Disc 2", "pt00"

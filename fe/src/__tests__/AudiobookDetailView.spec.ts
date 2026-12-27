@@ -15,29 +15,38 @@
  * You should have received a copy of the GNU Affero General Public License
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { setActivePinia, createPinia } from 'pinia'
 import { describe, it, beforeEach, expect, vi } from 'vitest'
 import { API_BASE_PATH } from '@/services/apiBase'
 import { useLibraryStore } from '@/stores/library'
+import { useRootFoldersStore } from '@/stores/rootFolders'
 import { useScanNotificationsStore } from '@/stores/scanNotifications'
 import { useFilesystemReadinessStore } from '@/stores/filesystemReadiness'
 import { apiService, ensureImageCached } from '@/services/api'
-import { signalRService } from '@/services/signalr'
 import AudiobookDetailViewCmp from '@/views/library/AudiobookDetailView.vue'
 const routerPushMock = vi.fn()
+const routeParams = vi.hoisted(() => ({ id: '5' }))
 // Mock useRoute to provide params for the detail view
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ params: { id: '5' } }),
+  useRoute: () => ({ params: routeParams }),
   useRouter: () => ({ push: routerPushMock }),
+  // Repair Books asks before the page is left while it repairs
+  onBeforeRouteLeave: vi.fn(),
 }))
 
 // Mock api service ensureImageCached and getImageUrl
 vi.mock('@/services/api', () => ({
   apiService: {
     getImageUrl: vi.fn((url: string) => url || 'https://via.placeholder.com/300x450?text=No+Image'),
+    previewLibraryPath: vi.fn(async () => ({
+      fullPath: '/library/Preview',
+      relativePath: 'Preview',
+      root: '/library',
+    })),
     getQualityProfiles: vi.fn(async () => []),
     getLibrary: vi.fn(async () => []),
+    getAudiobook: vi.fn(async () => undefined),
     scanAudiobook: vi.fn(),
     getWeakStorageMissingFiles: vi.fn(async () => ({ items: [] })),
     confirmWeakStorageMissingFiles: vi.fn(),
@@ -64,6 +73,181 @@ describe('AudiobookDetailView image recache behavior', () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     vi.clearAllMocks()
+    routeParams.id = '5'
+    vi.mocked(apiService.getAudiobook)
+      .mockReset()
+      .mockResolvedValue(undefined as never)
+    vi.mocked(apiService.previewLibraryPath).mockReset().mockResolvedValue({
+      fullPath: '/library/Preview',
+      relativePath: 'Preview',
+      root: '/library',
+    })
+  })
+
+  it('does not display an obsolete folder preview while refreshed metadata is being rendered', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useLibraryStore()
+    const initial = { id: 5, title: 'Initial details', files: [] }
+    store.audiobooks = [initial] as unknown as typeof store.audiobooks
+    const wrapper = mount(AudiobookDetailViewCmp, { global: { plugins: [pinia] } })
+    await flushPromises()
+    expect(wrapper.get('.file-path').text()).toBe('/library/Preview')
+
+    type Preview = Awaited<ReturnType<typeof apiService.previewLibraryPath>>
+    let resolvePreview!: (preview: Preview) => void
+    vi.mocked(apiService.previewLibraryPath).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePreview = resolve
+        }),
+    )
+    vi.mocked(apiService.getAudiobook).mockResolvedValueOnce({
+      ...initial,
+      title: 'Refreshed details',
+    } as Awaited<ReturnType<typeof apiService.getAudiobook>>)
+    const scans = useScanNotificationsStore()
+    scans.registerManualScan('preview-refresh', 5)
+    scans.applyUpdate({ jobId: 'preview-refresh', audiobookId: 5, status: 'Completed' })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Refreshed details')
+    expect(wrapper.find('.file-path').exists()).toBe(false)
+
+    resolvePreview({
+      fullPath: '/library/Refreshed details',
+      relativePath: 'Refreshed details',
+      root: '/library',
+    })
+    await flushPromises()
+    expect(wrapper.get('.file-path').text()).toBe('/library/Refreshed details')
+    wrapper.unmount()
+  })
+
+  it('does not request previews for display-only edits or equivalent replacements', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useLibraryStore()
+    store.audiobooks = [
+      { id: 5, title: 'Stable naming', files: [] },
+    ] as unknown as typeof store.audiobooks
+    const wrapper = mount(AudiobookDetailViewCmp, { global: { plugins: [pinia] } })
+    await flushPromises()
+    const requests = vi.mocked(apiService.previewLibraryPath).mock.calls.length
+    store.audiobooks = [
+      { ...store.audiobooks[0]!, description: 'Edited', tags: ['tag'], imageUrl: '/cover.jpg' },
+    ]
+    await flushPromises()
+    store.audiobooks = [{ ...store.audiobooks[0]! }]
+    await flushPromises()
+    expect(apiService.previewLibraryPath).toHaveBeenCalledTimes(requests)
+    expect(wrapper.get('.file-path').text()).toBe('/library/Preview')
+    wrapper.unmount()
+  })
+
+  it.each([
+    'title',
+    'subtitle',
+    'publishYear',
+    'series',
+    'seriesNumber',
+    'publisher',
+    'language',
+    'edition',
+    'asin',
+  ] as const)('refreshes the preview when %s changes', async (field) => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useLibraryStore()
+    store.audiobooks = [{ id: 5, title: 'Book', files: [] }] as unknown as typeof store.audiobooks
+    const wrapper = mount(AudiobookDetailViewCmp, { global: { plugins: [pinia] } })
+    await flushPromises()
+    const requests = vi.mocked(apiService.previewLibraryPath).mock.calls.length
+    store.audiobooks = [{ ...store.audiobooks[0]!, [field]: 'Changed' }]
+    await flushPromises()
+    expect(apiService.previewLibraryPath).toHaveBeenCalledTimes(requests + 1)
+    expect(vi.mocked(apiService.previewLibraryPath).mock.lastCall?.[0][field]).toBe('Changed')
+    wrapper.unmount()
+  })
+
+  it('tracks author, narrator and primary-series inputs and invalidates pending work on unmount', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useLibraryStore()
+    store.audiobooks = [{ id: 5, title: 'Book', files: [] }] as unknown as typeof store.audiobooks
+    const wrapper = mount(AudiobookDetailViewCmp, { global: { plugins: [pinia] } })
+    await flushPromises()
+    const requests = vi.mocked(apiService.previewLibraryPath).mock.calls.length
+    store.audiobooks = [
+      {
+        ...store.audiobooks[0]!,
+        authors: ['Author'],
+        narrators: ['Narrator'],
+        seriesMemberships: [
+          { seriesName: 'Primary series', seriesNumber: '2', isPrimary: true, sortOrder: 0 },
+        ],
+      },
+    ]
+    await flushPromises()
+    expect(apiService.previewLibraryPath).toHaveBeenCalledTimes(requests + 1)
+    expect(vi.mocked(apiService.previewLibraryPath).mock.lastCall?.[0]).toMatchObject({
+      authors: ['Author'],
+      narrators: ['Narrator'],
+      seriesMemberships: [{ seriesName: 'Primary series' }],
+    })
+    type Preview = Awaited<ReturnType<typeof apiService.previewLibraryPath>>
+    let resolvePending!: (value: Preview) => void
+    vi.mocked(apiService.previewLibraryPath).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePending = resolve
+        }),
+    )
+    store.audiobooks = [{ ...store.audiobooks[0]!, title: 'Pending unmount' }]
+    await flushPromises()
+    wrapper.unmount()
+    resolvePending({ fullPath: '/late', relativePath: 'late' })
+    await flushPromises()
+    expect(wrapper.exists()).toBe(false)
+  })
+
+  it('ignores late errors and responses after root and BasePath changes', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useLibraryStore()
+    store.audiobooks = [{ id: 5, title: 'Book', files: [] }] as unknown as typeof store.audiobooks
+    type Preview = Awaited<ReturnType<typeof apiService.previewLibraryPath>>
+    let rejectOld!: (error: Error) => void
+    vi.mocked(apiService.previewLibraryPath).mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectOld = reject
+        }),
+    )
+    const wrapper = mount(AudiobookDetailViewCmp, { global: { plugins: [pinia] } })
+    await flushPromises()
+    const roots = useRootFoldersStore()
+    roots.folders = [{ id: 1, name: 'New root', path: '/new', isDefault: true }]
+    await flushPromises()
+    expect(vi.mocked(apiService.previewLibraryPath).mock.lastCall?.[1]).toBe('/new')
+    rejectOld(new Error('obsolete'))
+    await flushPromises()
+    expect(wrapper.get('.file-path').text()).toBe('/library/Preview')
+    let resolvePending!: (value: Preview) => void
+    vi.mocked(apiService.previewLibraryPath).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePending = resolve
+        }),
+    )
+    store.audiobooks = [{ ...store.audiobooks[0]!, title: 'Pending' }]
+    await flushPromises()
+    expect(wrapper.find('.file-path').exists()).toBe(false)
+    store.audiobooks = [{ ...store.audiobooks[0]!, basePath: '/stored' }]
+    await flushPromises()
+    resolvePending({ fullPath: '/obsolete', relativePath: 'obsolete' })
+    await flushPromises()
+    expect(wrapper.get('.file-path').text()).toBe('/stored')
+    wrapper.unmount()
   })
 
   it('calls ensureImageCached for the audiobook cover on load', async () => {
@@ -316,6 +500,94 @@ describe('AudiobookDetailView image recache behavior', () => {
     })
   })
 
+  it('keeps the newest audiobook detail response when terminal scans overlap', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useLibraryStore()
+    const initial = { id: 5, title: 'Initial details', files: [] }
+    store.audiobooks = [initial] as unknown as typeof store.audiobooks
+    const wrapper = mount(AudiobookDetailViewCmp, { global: { plugins: [pinia] } })
+    await flushPromises()
+    type Detail = Awaited<ReturnType<typeof apiService.getAudiobook>>
+    let resolveOlder!: (book: Detail) => void
+    let resolveNewer!: (book: Detail) => void
+    vi.mocked(apiService.getAudiobook)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveOlder = resolve
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveNewer = resolve
+          }),
+      )
+    const scans = useScanNotificationsStore()
+    scans.registerManualScan('older-detail', 5)
+    scans.applyUpdate({ jobId: 'older-detail', audiobookId: 5, status: 'Completed' })
+    await flushPromises()
+    scans.registerManualScan('newer-detail', 5)
+    scans.applyUpdate({ jobId: 'newer-detail', audiobookId: 5, status: 'Completed' })
+    await flushPromises()
+
+    resolveNewer({
+      ...initial,
+      title: 'Newest details',
+      files: [{ id: 12, path: 'new.m4b' }],
+    } as Detail)
+    await flushPromises()
+    resolveOlder({
+      ...initial,
+      title: 'Obsolete details',
+      files: [{ id: 11, path: 'old.m4b' }],
+    } as Detail)
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Newest details')
+    expect(wrapper.text()).not.toContain('Obsolete details')
+    const detail = (wrapper.vm as unknown as { audiobook: Detail }).audiobook
+    expect(detail?.files?.map((file) => file.id)).toEqual([12])
+    wrapper.unmount()
+  })
+
+  it.each(['route', 'unmount'] as const)(
+    'ignores a pending scan detail response after %s invalidates the view',
+    async (invalidate) => {
+      const pinia = createPinia()
+      setActivePinia(pinia)
+      const store = useLibraryStore()
+      const initial = { id: 5, title: 'Initial details', files: [] }
+      store.audiobooks = [initial] as unknown as typeof store.audiobooks
+      const wrapper = mount(AudiobookDetailViewCmp, { global: { plugins: [pinia] } })
+      await flushPromises()
+      type Detail = Awaited<ReturnType<typeof apiService.getAudiobook>>
+      let resolveDetail!: (book: Detail) => void
+      vi.mocked(apiService.getAudiobook).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveDetail = resolve
+          }),
+      )
+      const scans = useScanNotificationsStore()
+      scans.registerManualScan('obsolete-view', 5)
+      scans.applyUpdate({ jobId: 'obsolete-view', audiobookId: 5, status: 'Completed' })
+      await flushPromises()
+      const missingFileCalls = vi.mocked(apiService.getWeakStorageMissingFiles).mock.calls.length
+      const view = wrapper.vm as unknown as { audiobook: Detail }
+      if (invalidate === 'route') routeParams.id = '6'
+      else wrapper.unmount()
+
+      resolveDetail({ ...initial, title: 'Obsolete details' } as Detail)
+      await flushPromises()
+
+      expect(view.audiobook?.title).toBe('Initial details')
+      expect(apiService.getWeakStorageMissingFiles).toHaveBeenCalledTimes(missingFileCalls)
+      if (invalidate === 'route') wrapper.unmount()
+    },
+  )
+
   it('keeps the newest weak-storage missing-file response when refreshes overlap', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)
@@ -329,10 +601,7 @@ describe('AudiobookDetailView image recache behavior', () => {
     const wrapper = mount(AudiobookDetailViewCmp, { global: { plugins: [pinia] } })
     await new Promise((resolve) => setTimeout(resolve, 10))
 
-    const scanCallback = vi.mocked(signalRService.onScanJobUpdate).mock.calls[0]?.[0] as
-      | ((job: { audiobookId: number; status: string }) => void)
-      | undefined
-    expect(scanCallback).toBeDefined()
+    const scanNotificationsStore = useScanNotificationsStore()
 
     let resolveOlder!: (value: {
       scanToken: string
@@ -349,8 +618,19 @@ describe('AudiobookDetailView image recache behavior', () => {
       .mockImplementationOnce(() => older)
       .mockImplementationOnce(() => newer)
 
-    scanCallback!({ audiobookId: 5, status: 'Completed' })
-    scanCallback!({ audiobookId: 5, status: 'Completed' })
+    scanNotificationsStore.registerManualScan('older-scan', 5)
+    scanNotificationsStore.applyUpdate({
+      jobId: 'older-scan',
+      audiobookId: 5,
+      status: 'Completed',
+    })
+    await new Promise((resolve) => setTimeout(resolve, 2))
+    scanNotificationsStore.registerManualScan('newer-scan', 5)
+    scanNotificationsStore.applyUpdate({
+      jobId: 'newer-scan',
+      audiobookId: 5,
+      status: 'Completed',
+    })
 
     resolveNewer({
       scanToken: 'new-token',
@@ -400,5 +680,35 @@ describe('AudiobookDetailView image recache behavior', () => {
     expect(scanButton.attributes('title')).toContain('filesystem initialization')
     await scanButton.trigger('click')
     expect(apiService.scanAudiobook).not.toHaveBeenCalled()
+  })
+
+  it('opens Organize from Repair at once, the book refreshed quietly behind it', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useLibraryStore()
+    store.audiobooks = [{ id: 5, title: 'Detail Book', files: [] }] as unknown as ReturnType<
+      typeof useLibraryStore
+    >['audiobooks']
+    store.fetchLibrary = vi.fn(async () => undefined)
+    const wrapper = mount(AudiobookDetailViewCmp, {
+      global: { plugins: [pinia], stubs: ['RepairBooksModal', 'RenamePreviewModal'] },
+    })
+    await new Promise((r) => setTimeout(r, 10))
+    // The book's reload held
+    let endReload!: (book: unknown) => void
+    vi.mocked(apiService.getAudiobook).mockImplementation(
+      () => new Promise((resolve) => (endReload = resolve)) as never,
+    )
+
+    wrapper.findComponent({ name: 'RepairBooksModal' }).vm.$emit('organize', [5])
+    await flushPromises()
+
+    expect(wrapper.findComponent({ name: 'RenamePreviewModal' }).props('visible')).toBe(true)
+    // The page keeps showing the book, without its loading state, under the dialog
+    expect(wrapper.find('.audiobook-detail').exists()).toBe(true)
+    expect(wrapper.find('.loading-container').exists()).toBe(false)
+    endReload({ id: 5, title: 'Detail Book (repaired)', files: [] })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Detail Book (repaired)')
   })
 })

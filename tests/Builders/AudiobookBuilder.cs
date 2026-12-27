@@ -24,6 +24,11 @@ namespace Listenarr.Tests.Builders
             return this;
         }
 
+        public AudiobookBuilder WithAsin(string? value)
+        {
+            _audiobook.Asin = value;
+            return this;
+        }
         public AudiobookBuilder WithTitle(string value)
         {
             _audiobook.Title = value;
@@ -67,7 +72,7 @@ namespace Listenarr.Tests.Builders
             return this;
         }
 
-        public AudiobookBuilder WithImageUrl(string value)
+        public AudiobookBuilder WithImageUrl(string? value)
         {
             _audiobook.ImageUrl = value;
             return this;
@@ -101,6 +106,35 @@ namespace Listenarr.Tests.Builders
         {
             _audiobook.OpenLibraryId = value;
             return this;
+        }
+
+        public AudiobookBuilder WithIsbn(params string[] values)
+        {
+            (_audiobook.Isbn ??= []).AddRange(values);
+            return this;
+        }
+
+        public AudiobookBuilder WithExternalIdentifier(AudiobookExternalIdentifier value)
+        {
+            (_audiobook.ExternalIdentifiers ??= []).Add(value);
+            return this;
+        }
+
+        public AudiobookBuilder WithExternalIdentifier(
+            AudiobookExternalIdentifierType type,
+            string value,
+            string? region = "us",
+            bool isPrimary = true,
+            AudiobookExternalIdentifierSource source = AudiobookExternalIdentifierSource.Manual,
+            string? valueNormalized = null)
+        {
+            return WithExternalIdentifier(new AudiobookExternalIdentifierBuilder()
+                .WithType(type)
+                .WithValue(value, valueNormalized)
+                .WithRegion(region)
+                .WithPrimary(isPrimary)
+                .WithSource(source)
+                .Build());
         }
 
         public AudiobookBuilder WithGenre(string value)

@@ -56,13 +56,7 @@ public partial class LibraryController
         public int? QualityProfileId { get; set; }
         public bool AutoSearch { get; set; }
         public string? DestinationPath { get; set; }
-
-        /// <summary>
-        /// Place the book under this root folder using the configured folder naming pattern.
-        /// Prefer this over sending the root folder itself as <see cref="DestinationPath"/>,
-        /// which would make the audiobook claim the whole root.
-        /// </summary>
-        public int? RootFolderId { get; set; }
+        public string? DestinationRoot { get; set; }
         public SearchResult? SearchResult { get; set; }
     }
 
@@ -75,6 +69,8 @@ public partial class LibraryController
     public class MoveRequest
     {
         public string? DestinationPath { get; set; }
+        /// <summary>Prepare an existing audiobook for import into this root without relocating tracked files.</summary>
+        public string? ImportDestinationRoot { get; set; }
         /// <summary>
         /// Optional optimistic-concurrency value containing the source path observed by the caller.
         /// It must match the audiobook's current BasePath and is never used as a filesystem source override.

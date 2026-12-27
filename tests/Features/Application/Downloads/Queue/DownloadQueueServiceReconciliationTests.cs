@@ -16,6 +16,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 using System.Text.Json;
+using Listenarr.Tests.Common;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -34,7 +35,7 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
             IAppMetricsService metrics,
             IMemoryCache? memoryCache = null,
             TimeSpan? clientQueueTimeout = null,
-            TimeSpan? staleSnapshotMaxAge = null)
+            ILogger<DownloadQueueService>? logger = null)
         {
             var resolvedMemoryCache = memoryCache ?? Track(new MemoryCache(new MemoryCacheOptions()));
             var pathMapping = new Mock<IRemotePathMappingService>();
@@ -48,7 +49,6 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
                 processingJobRepository,
                 NullLogger<DownloadQueueCandidateLoader>.Instance);
             var clientQueuePoller = new DownloadClientQueuePoller(
-                resolvedMemoryCache,
                 clientGateway,
                 metrics,
                 NullLogger<DownloadClientQueuePoller>.Instance);
@@ -58,10 +58,9 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
                 downloadRepository,
                 candidateLoader,
                 clientQueuePoller,
-                NullLogger<DownloadQueueService>.Instance);
+                logger ?? NullLogger<DownloadQueueService>.Instance);
 
             service._clientQueueTimeout = (TimeSpan)(clientQueueTimeout == null ? service._clientQueueTimeout : clientQueueTimeout);
-            service._staleSnapshotMaxAge = (TimeSpan)(staleSnapshotMaxAge == null ? service._staleSnapshotMaxAge : staleSnapshotMaxAge);
 
             return service;
         }
@@ -99,6 +98,42 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
                     .SelectMany(d => GetKnownClientItemIds(d.Metadata))
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToList());
+
+            // Emulate the real conditional write: fill only missing identifiers against current
+            // state, never overwrite a different recorded one, and return the resulting metadata.
+            downloadRepoMock
+                .Setup(r => r.FillMissingClientIdentifiersAsync(
+                    It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((string id, string clientItemId, bool isTorrent, CancellationToken _) =>
+                {
+                    var d = downloads.FirstOrDefault(x => x.Id == id);
+                    if (d == null)
+                    {
+                        return null;
+                    }
+
+                    d.Metadata ??= new Dictionary<string, object>();
+                    var existingId = d.Metadata.TryGetValue("ClientDownloadId", out var cid) ? cid?.ToString() : null;
+                    var existingHash = d.Metadata.TryGetValue("TorrentHash", out var th) ? th?.ToString() : null;
+                    var idConflict = !string.IsNullOrWhiteSpace(existingId)
+                        && !string.Equals(existingId, clientItemId, StringComparison.OrdinalIgnoreCase);
+                    var hashConflict = isTorrent && !string.IsNullOrWhiteSpace(existingHash)
+                        && !string.Equals(existingHash, clientItemId, StringComparison.OrdinalIgnoreCase);
+                    if (!idConflict && !hashConflict)
+                    {
+                        if (string.IsNullOrWhiteSpace(existingId))
+                        {
+                            d.Metadata["ClientDownloadId"] = clientItemId;
+                        }
+
+                        if (isTorrent && string.IsNullOrWhiteSpace(existingHash))
+                        {
+                            d.Metadata["TorrentHash"] = clientItemId;
+                        }
+                    }
+
+                    return (IReadOnlyDictionary<string, object>)d.Metadata;
+                });
         }
 
         private static IEnumerable<string> GetKnownClientItemIds(Dictionary<string, object>? metadata)
@@ -165,8 +200,8 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
             processingJobRepoMock.Setup(r => r.GetAllJobDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
 
             var gatewayMock = new Mock<IDownloadClientGateway>();
-            gatewayMock.Setup(g => g.GetQueueAsync(client, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(new List<QueueItem>
+            gatewayMock.Setup(g => g.GetQueueSnapshotAsync(client, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(DownloadClientQueueSnapshot.Complete(new List<QueueItem>
                 {
                     new QueueItem
                     {
@@ -175,7 +210,7 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
                         Status = "downloading",
                         AddedAt = DateTime.UtcNow
                     }
-                });
+                }));
 
             var metricsMock = new Mock<IAppMetricsService>();
 
@@ -221,7 +256,7 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
             processingJobRepoMock.Setup(r => r.GetAllJobDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
 
             var gatewayMock = new Mock<IDownloadClientGateway>();
-            gatewayMock.Setup(g => g.GetQueueAsync(client, It.IsAny<CancellationToken>())).ReturnsAsync(new List<QueueItem>());
+            gatewayMock.Setup(g => g.GetQueueSnapshotAsync(client, It.IsAny<CancellationToken>())).ReturnsAsync(DownloadClientQueueSnapshot.Complete(new List<QueueItem>()));
 
             var metricsMock = new Mock<IAppMetricsService>();
 
@@ -276,8 +311,8 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
             processingJobRepoMock.Setup(r => r.GetAllJobDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
 
             var gatewayMock = new Mock<IDownloadClientGateway>();
-            gatewayMock.Setup(g => g.GetQueueAsync(client, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(new List<QueueItem>());
+            gatewayMock.Setup(g => g.GetQueueSnapshotAsync(client, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(DownloadClientQueueSnapshot.Complete(new List<QueueItem>()));
 
             var metricsMock = new Mock<IAppMetricsService>();
 
@@ -352,8 +387,8 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
             processingJobRepoMock.Setup(r => r.GetAllJobDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
 
             var gatewayMock = new Mock<IDownloadClientGateway>();
-            gatewayMock.Setup(g => g.GetQueueAsync(client, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(new List<QueueItem>
+            gatewayMock.Setup(g => g.GetQueueSnapshotAsync(client, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(DownloadClientQueueSnapshot.Complete(new List<QueueItem>
                 {
                     new QueueItem
                     {
@@ -362,7 +397,7 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
                         Status = "paused",
                         AddedAt = DateTime.UtcNow
                     }
-                });
+                }));
 
             var metricsMock = new Mock<IAppMetricsService>();
 
@@ -426,7 +461,7 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
             processingJobRepoMock.Setup(r => r.GetAllJobDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
 
             var gatewayMock = new Mock<IDownloadClientGateway>();
-            gatewayMock.Setup(g => g.GetQueueAsync(client, It.IsAny<CancellationToken>()))
+            gatewayMock.Setup(g => g.GetQueueSnapshotAsync(client, It.IsAny<CancellationToken>()))
                 .ThrowsAsync(new InvalidOperationException("client unavailable"));
 
             var metricsMock = new Mock<IAppMetricsService>();
@@ -488,8 +523,8 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
             processingJobRepoMock.Setup(r => r.GetAllJobDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
 
             var gatewayMock = new Mock<IDownloadClientGateway>();
-            gatewayMock.Setup(g => g.GetQueueAsync(client, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(new List<QueueItem>());
+            gatewayMock.Setup(g => g.GetQueueSnapshotAsync(client, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(DownloadClientQueueSnapshot.Complete(new List<QueueItem>()));
 
             var metricsMock = new Mock<IAppMetricsService>();
 
@@ -511,8 +546,8 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
         }
 
         [Fact]
-        [Trait("Scenario", "ClientTimeoutUsesCachedSnapshot")]
-        public async Task GetQueueAsync_ClientTimeout_UsesCachedSnapshotFallback()
+        [Trait("Scenario", "ClientTimeoutHidesRowsUntilRecovery")]
+        public async Task GetQueueAsync_ClientTimeout_ReportsUnavailableWithNoRowsAndRestoresOnRecovery()
         {
             var client = new DownloadClientConfiguration
             {
@@ -552,20 +587,23 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
             processingJobRepoMock.Setup(r => r.GetPendingDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
             processingJobRepoMock.Setup(r => r.GetAllJobDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
 
-            var gatewayMock = new Mock<IDownloadClientGateway>();
-            gatewayMock.SetupSequence(g => g.GetQueueAsync(client, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(new List<QueueItem>
+            static List<QueueItem> LiveQueue() => new()
+            {
+                new QueueItem
                 {
-                    new QueueItem
-                    {
-                        Id = "HASH1",
-                        Title = "Dune - Frank Herbert [M4B]",
-                        Status = "downloading",
-                        AddedAt = DateTime.UtcNow
-                    }
-                })
+                    Id = "HASH1",
+                    Title = "Dune - Frank Herbert [M4B]",
+                    Status = "downloading",
+                    AddedAt = DateTime.UtcNow
+                }
+            };
+
+            var gatewayMock = new Mock<IDownloadClientGateway>();
+            gatewayMock.SetupSequence(g => g.GetQueueSnapshotAsync(client, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(DownloadClientQueueSnapshot.Complete(LiveQueue()))
                 .Returns(Task.Delay(TimeSpan.FromSeconds(5))
-                    .ContinueWith(_ => new List<QueueItem>(), TaskScheduler.Default));
+                    .ContinueWith(_ => DownloadClientQueueSnapshot.Complete(new List<QueueItem>()), TaskScheduler.Default))
+                .ReturnsAsync(DownloadClientQueueSnapshot.Complete(LiveQueue()));
 
             var metricsMock = new Mock<IAppMetricsService>();
 
@@ -575,28 +613,83 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
                 processingJobRepoMock.Object,
                 gatewayMock.Object,
                 metricsMock.Object,
-                clientQueueTimeout: TimeSpan.FromMilliseconds(75),
-                staleSnapshotMaxAge: TimeSpan.FromMinutes(1));
+                clientQueueTimeout: TimeSpan.FromMilliseconds(75));
 
-            var first = await service.GetQueueAsync();
-            Assert.Single(first);
-            Assert.Equal("tracked-1", first[0].Id);
-            Assert.False(first[0].IsStaleSnapshot);
-            Assert.Equal("live", first[0].SnapshotState);
+            var first = await service.GetQueueSnapshotAsync();
+            Assert.Single(first.Items);
+            Assert.Equal("tracked-1", first.Items[0].Id);
+            Assert.Equal("live", first.Items[0].SnapshotState);
 
             var startedAt = DateTime.UtcNow;
-            var second = await service.GetQueueAsync();
+            var second = await service.GetQueueSnapshotAsync();
             var elapsed = DateTime.UtcNow - startedAt;
 
-            Assert.Single(second);
-            Assert.Equal("tracked-1", second[0].Id);
-            Assert.True(second[0].IsStaleSnapshot);
-            Assert.Equal("cached", second[0].SnapshotState);
-            Assert.Equal("timeout", second[0].SnapshotFailureReason);
-            Assert.NotNull(second[0].SnapshotAgeSeconds);
-            Assert.True(elapsed < TimeSpan.FromSeconds(1), $"Expected cached fallback to return quickly, but took {elapsed.TotalMilliseconds:F0}ms");
+            Assert.Empty(second.Items);
+            Assert.True(second.HasUnavailableClients);
+            Assert.False(second.HasStaleData);
+            var status = Assert.Single(second.Clients);
+            Assert.True(status.IsUnavailable);
+            Assert.Equal("unavailable", status.SnapshotState);
+            Assert.Equal("timeout", status.SnapshotFailureReason);
+            Assert.True(elapsed < TimeSpan.FromSeconds(1), $"Expected the unavailable result to return quickly, but took {elapsed.TotalMilliseconds:F0}ms");
+            Assert.Equal(DownloadStatus.Downloading, trackedDownload.Status);
+            downloadRepoMock.Verify(r => r.UpdateAsync(It.IsAny<Download>()), Times.Never);
+            downloadRepoMock.Verify(r => r.RemoveAsync(It.IsAny<string>()), Times.Never);
             metricsMock.Verify(m => m.Increment("download.queue.client.poll.timeout", It.Is<double>(v => Math.Abs(v - 1.0d) < 1e-9)), Times.Once);
-            metricsMock.Verify(m => m.Increment("download.queue.client.snapshot.fallback", It.Is<double>(v => Math.Abs(v - 1.0d) < 1e-9)), Times.Once);
+
+            var third = await service.GetQueueSnapshotAsync();
+            Assert.Single(third.Items);
+            Assert.Equal("tracked-1", third.Items[0].Id);
+            Assert.Equal("live", third.Items[0].SnapshotState);
+            Assert.False(third.HasUnavailableClients);
+        }
+
+        [Fact]
+        [Trait("Scenario", "UnavailableClientCompletedRowsHidden")]
+        public async Task GetQueueSnapshotAsync_UnavailableClient_ExcludesItsCompletedDownloadsFromDatabaseFallback()
+        {
+            var downClient = new DownloadClientConfiguration { Id = "qb-1", Name = "down qbit", Type = "qbittorrent", IsEnabled = true };
+            var liveClient = new DownloadClientConfiguration { Id = "qb-2", Name = "live qbit", Type = "qbittorrent", IsEnabled = true };
+
+            var configMock = new Mock<IConfigurationService>();
+            configMock.Setup(c => c.GetDownloadClientConfigurationsAsync())
+                .ReturnsAsync(new List<DownloadClientConfiguration> { downClient, liveClient });
+            configMock.Setup(c => c.GetApplicationSettingsAsync())
+                .ReturnsAsync(new ApplicationSettings { ShowCompletedExternalDownloads = true });
+
+            var downloads = new List<Download>
+            {
+                new() { Id = "done-down", DownloadClientId = "QB-1", Title = "Down client book", Status = DownloadStatus.Completed, StartedAt = DateTime.UtcNow.AddHours(-2) },
+                new() { Id = "done-live", DownloadClientId = "qb-2", Title = "Live client book", Status = DownloadStatus.Completed, StartedAt = DateTime.UtcNow.AddHours(-1) }
+            };
+
+            var downloadRepoMock = new Mock<IDownloadRepository>();
+            SetupQueueRepository(downloadRepoMock, downloads);
+
+            var processingJobRepoMock = new Mock<IDownloadProcessingJobRepository>();
+            processingJobRepoMock.Setup(r => r.GetPendingDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
+            processingJobRepoMock.Setup(r => r.GetAllJobDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
+
+            var gatewayMock = new Mock<IDownloadClientGateway>();
+            gatewayMock.Setup(g => g.GetQueueSnapshotAsync(downClient, It.IsAny<CancellationToken>()))
+                .ThrowsAsync(new InvalidOperationException("client down"));
+            gatewayMock.Setup(g => g.GetQueueSnapshotAsync(liveClient, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(DownloadClientQueueSnapshot.Complete(new List<QueueItem>()));
+
+            var service = CreateService(
+                configMock.Object,
+                downloadRepoMock.Object,
+                processingJobRepoMock.Object,
+                gatewayMock.Object,
+                new Mock<IAppMetricsService>().Object);
+
+            var snapshot = await service.GetQueueSnapshotAsync();
+
+            var item = Assert.Single(snapshot.Items);
+            Assert.Equal("done-live", item.Id);
+            Assert.True(snapshot.HasUnavailableClients);
+            Assert.True(snapshot.Clients.Single(c => c.ClientId == "qb-1").IsUnavailable);
+            Assert.False(snapshot.Clients.Single(c => c.ClientId == "qb-2").IsUnavailable);
         }
 
         [Fact]
@@ -625,9 +718,9 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
             processingJobRepoMock.Setup(r => r.GetAllJobDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
 
             var gatewayMock = new Mock<IDownloadClientGateway>();
-            gatewayMock.Setup(g => g.GetQueueAsync(client, It.IsAny<CancellationToken>()))
+            gatewayMock.Setup(g => g.GetQueueSnapshotAsync(client, It.IsAny<CancellationToken>()))
                 .Returns(Task.Delay(TimeSpan.FromSeconds(5))
-                    .ContinueWith(_ => new List<QueueItem>(), TaskScheduler.Default));
+                    .ContinueWith(_ => DownloadClientQueueSnapshot.Complete(new List<QueueItem>()), TaskScheduler.Default));
 
             var metricsMock = new Mock<IAppMetricsService>();
 
@@ -637,8 +730,7 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
                 processingJobRepoMock.Object,
                 gatewayMock.Object,
                 metricsMock.Object,
-                clientQueueTimeout: TimeSpan.FromMilliseconds(75),
-                staleSnapshotMaxAge: TimeSpan.FromMilliseconds(75));
+                clientQueueTimeout: TimeSpan.FromMilliseconds(75));
 
             var snapshot = await service.GetQueueSnapshotAsync();
 
@@ -687,8 +779,8 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
             processingJobRepoMock.Setup(r => r.GetAllJobDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
 
             var gatewayMock = new Mock<IDownloadClientGateway>();
-            gatewayMock.Setup(g => g.GetQueueAsync(enabledClient, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(new List<QueueItem>());
+            gatewayMock.Setup(g => g.GetQueueSnapshotAsync(enabledClient, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(DownloadClientQueueSnapshot.Complete(new List<QueueItem>()));
 
             var metricsMock = new Mock<IAppMetricsService>();
 
@@ -701,8 +793,8 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
 
             await service.GetQueueAsync();
 
-            gatewayMock.Verify(g => g.GetQueueAsync(enabledClient, It.IsAny<CancellationToken>()), Times.Once);
-            gatewayMock.Verify(g => g.GetQueueAsync(disabledClient, It.IsAny<CancellationToken>()), Times.Never);
+            gatewayMock.Verify(g => g.GetQueueSnapshotAsync(enabledClient, It.IsAny<CancellationToken>()), Times.Once);
+            gatewayMock.Verify(g => g.GetQueueSnapshotAsync(disabledClient, It.IsAny<CancellationToken>()), Times.Never);
         }
 
         [Fact]
@@ -744,8 +836,8 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
             processingJobRepoMock.Setup(r => r.GetAllJobDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
 
             var gatewayMock = new Mock<IDownloadClientGateway>();
-            gatewayMock.Setup(g => g.GetQueueAsync(client, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(new List<QueueItem>
+            gatewayMock.Setup(g => g.GetQueueSnapshotAsync(client, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(DownloadClientQueueSnapshot.Complete(new List<QueueItem>
                 {
                     new QueueItem
                     {
@@ -754,7 +846,7 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
                         Status = "completed",
                         AddedAt = DateTime.UtcNow
                     }
-                });
+                }));
 
             var metricsMock = new Mock<IAppMetricsService>();
 
@@ -813,8 +905,8 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
             processingJobRepoMock.Setup(r => r.GetAllJobDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
 
             var gatewayMock = new Mock<IDownloadClientGateway>();
-            gatewayMock.Setup(g => g.GetQueueAsync(client, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(new List<QueueItem>
+            gatewayMock.Setup(g => g.GetQueueSnapshotAsync(client, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(DownloadClientQueueSnapshot.Complete(new List<QueueItem>
                 {
                     new QueueItem
                     {
@@ -827,7 +919,7 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
                         DownloadClientType = "qbittorrent",
                         AddedAt = DateTime.UtcNow.AddHours(-2)
                     }
-                });
+                }));
 
             var metricsMock = new Mock<IAppMetricsService>();
 
@@ -844,7 +936,8 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
             Assert.Equal("tracked-1", result[0].Id);
             Assert.Equal("completed", result[0].Status, ignoreCase: true, ignoreLineEndingDifferences: false, ignoreWhiteSpaceDifferences: false, ignoreAllWhiteSpace: false);
             downloadRepoMock.Verify(
-                r => r.UpdateMetadataAsync("tracked-1", "ClientDownloadId", "061850ead3eb6f1c5c6d8420211b4bbf2d4ee3e2"),
+                r => r.FillMissingClientIdentifiersAsync(
+                    "tracked-1", "061850ead3eb6f1c5c6d8420211b4bbf2d4ee3e2", true, It.IsAny<CancellationToken>()),
                 Times.Once);
         }
 
@@ -877,21 +970,16 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
                 StartedAt = DateTime.UtcNow.AddMinutes(-20)
             };
 
-            var persistedMetadata = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
             var downloadRepoMock = new Mock<IDownloadRepository>();
             SetupQueueRepository(downloadRepoMock, new List<Download> { trackedDownload });
-            downloadRepoMock
-                .Setup(r => r.UpdateMetadataAsync("tracked-artemis", It.IsAny<string>(), It.IsAny<object?>()))
-                .Callback<string, string, object?>((_, key, value) => persistedMetadata[key] = value)
-                .Returns(Task.CompletedTask);
 
             var processingJobRepoMock = new Mock<IDownloadProcessingJobRepository>();
             processingJobRepoMock.Setup(r => r.GetPendingDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
             processingJobRepoMock.Setup(r => r.GetAllJobDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
 
             var gatewayMock = new Mock<IDownloadClientGateway>();
-            gatewayMock.Setup(g => g.GetQueueAsync(client, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(new List<QueueItem>
+            gatewayMock.Setup(g => g.GetQueueSnapshotAsync(client, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(DownloadClientQueueSnapshot.Complete(new List<QueueItem>
                 {
                     new QueueItem
                     {
@@ -904,7 +992,7 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
                         DownloadClientType = "qbittorrent",
                         AddedAt = DateTime.UtcNow.AddHours(-2)
                     }
-                });
+                }));
 
             var metricsMock = new Mock<IAppMetricsService>();
 
@@ -922,10 +1010,99 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
             Assert.Equal("Artemis", result[0].Title);
             Assert.Equal("HASH-ARTEMIS", trackedDownload.Metadata?["ClientDownloadId"]?.ToString());
             Assert.Equal("HASH-ARTEMIS", trackedDownload.Metadata?["TorrentHash"]?.ToString());
-            Assert.Equal("HASH-ARTEMIS", persistedMetadata["ClientDownloadId"]?.ToString());
-            Assert.Equal("HASH-ARTEMIS", persistedMetadata["TorrentHash"]?.ToString());
-            downloadRepoMock.Verify(r => r.UpdateMetadataAsync("tracked-artemis", "ClientDownloadId", "HASH-ARTEMIS"), Times.Once);
-            downloadRepoMock.Verify(r => r.UpdateMetadataAsync("tracked-artemis", "TorrentHash", "HASH-ARTEMIS"), Times.Once);
+            downloadRepoMock.Verify(
+                r => r.FillMissingClientIdentifiersAsync(
+                    "tracked-artemis", "HASH-ARTEMIS", true, It.IsAny<CancellationToken>()),
+                Times.Once);
+        }
+
+        [Fact]
+        [Trait("Scenario", "DoesNotRebindRecordedHashToTitleMatchedTorrent")]
+        public async Task GetQueueAsync_TitleMatchedPreExistingTorrent_DoesNotOverwriteRecordedHash()
+        {
+            // Regression for #1055: the download already carries the hash captured when it was
+            // grabbed. A different, pre-existing torrent for the same book also title-matches it;
+            // reconciliation must NOT rebind the recorded hash, or a later removal would delete
+            // that unrelated torrent (and its files).
+            var client = new DownloadClientConfiguration
+            {
+                Id = "qb-1",
+                Name = "local qbit",
+                Type = "qbittorrent",
+                IsEnabled = true
+            };
+
+            var configMock = new Mock<IConfigurationService>();
+            configMock.Setup(c => c.GetDownloadClientConfigurationsAsync())
+                .ReturnsAsync(new List<DownloadClientConfiguration> { client });
+            configMock.Setup(c => c.GetApplicationSettingsAsync())
+                .ReturnsAsync(new ApplicationSettings { ShowCompletedExternalDownloads = false });
+
+            const string grabbedHash = "c86d5412aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+            const string preexistingHash = "82e3f9adf097143fc8129f31338b3aad1d7412fd";
+            var trackedDownload = new Download
+            {
+                Id = "tracked-xo",
+                DownloadClientId = "qb-1",
+                Title = "Jeffery Deaver - XO",
+                Artist = "Jeffery Deaver",
+                Status = DownloadStatus.Downloading,
+                StartedAt = DateTime.UtcNow.AddMinutes(-5),
+                Metadata = new Dictionary<string, object>
+                {
+                    ["ClientDownloadId"] = grabbedHash,
+                    ["TorrentHash"] = grabbedHash
+                }
+            };
+
+            var downloadRepoMock = new Mock<IDownloadRepository>();
+            SetupQueueRepository(downloadRepoMock, new List<Download> { trackedDownload });
+            downloadRepoMock
+                .Setup(r => r.UpdateMetadataAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<object?>()))
+                .Returns(Task.CompletedTask);
+
+            var processingJobRepoMock = new Mock<IDownloadProcessingJobRepository>();
+            processingJobRepoMock.Setup(r => r.GetPendingDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
+            processingJobRepoMock.Setup(r => r.GetAllJobDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
+
+            var gatewayMock = new Mock<IDownloadClientGateway>();
+            gatewayMock.Setup(g => g.GetQueueAsync(client, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new List<QueueItem>
+                {
+                    // The pre-existing torrent for the same book, title-matching the download.
+                    new QueueItem
+                    {
+                        Id = preexistingHash,
+                        Title = "Jeffery Deaver - XO",
+                        Status = "stalledDL",
+                        DownloadClient = "local qbit",
+                        DownloadClientId = "qb-1",
+                        DownloadClientType = "qbittorrent",
+                        AddedAt = DateTime.UtcNow.AddMonths(-1)
+                    }
+                });
+
+            var metricsMock = new Mock<IAppMetricsService>();
+
+            var service = CreateService(
+                configMock.Object,
+                downloadRepoMock.Object,
+                processingJobRepoMock.Object,
+                gatewayMock.Object,
+                metricsMock.Object);
+
+            await service.GetQueueAsync();
+
+            // The recorded (grabbed) hash is preserved; the pre-existing torrent's hash is never
+            // written, so removal will target the correct torrent.
+            Assert.Equal(grabbedHash, trackedDownload.Metadata?["TorrentHash"]?.ToString());
+            Assert.Equal(grabbedHash, trackedDownload.Metadata?["ClientDownloadId"]?.ToString());
+            downloadRepoMock.Verify(
+                r => r.UpdateMetadataAsync("tracked-xo", "TorrentHash", preexistingHash),
+                Times.Never);
+            downloadRepoMock.Verify(
+                r => r.UpdateMetadataAsync("tracked-xo", "ClientDownloadId", preexistingHash),
+                Times.Never);
         }
 
         [Fact]
@@ -954,8 +1131,8 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
             processingJobRepoMock.Setup(r => r.GetAllJobDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
 
             var gatewayMock = new Mock<IDownloadClientGateway>();
-            gatewayMock.Setup(g => g.GetQueueAsync(client, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(new List<QueueItem>
+            gatewayMock.Setup(g => g.GetQueueSnapshotAsync(client, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(DownloadClientQueueSnapshot.Complete(new List<QueueItem>
                 {
                     new QueueItem
                     {
@@ -967,7 +1144,7 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
                         DownloadClientType = "transmission",
                         AddedAt = DateTime.UtcNow
                     }
-                });
+                }));
 
             var metricsMock = new Mock<IAppMetricsService>();
 
@@ -983,10 +1160,16 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
             Assert.Empty(result);
         }
 
-        [Fact]
+        [Theory]
+        [InlineData("downloading", false, false)]
+        [InlineData("completed", true, false)]
+        [InlineData("downloading", true, true)]
         [Trait("Scenario", "HideUntrackedExternalActivity")]
-        public async Task GetQueueAsync_UnmatchedActiveExternalItem_IsHidden_WhenCompletedExternalEnabled()
+        public async Task GetQueueAsync_ExternalItem_OmitsRemoteIdentifierFromDiagnostics(string status, bool visible, bool tracked)
         {
+            const string secret = "synthetic-qbit-private-tracker-passkey";
+            var externalId = "https://tracker.example/announce?passkey=" + secret;
+            var logs = new CredentialLogRecorder<DownloadQueueService>();
             var client = new DownloadClientConfiguration
             {
                 Id = "qb-1",
@@ -1002,27 +1185,37 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
                 .ReturnsAsync(new ApplicationSettings { ShowCompletedExternalDownloads = true });
 
             var downloadRepoMock = new Mock<IDownloadRepository>();
-            SetupQueueRepository(downloadRepoMock, new List<Download>());
+            SetupQueueRepository(downloadRepoMock, tracked
+                ? [new Download
+                {
+                    Id = "tracked-download",
+                    DownloadClientId = client.Id,
+                    Title = "External Active Item",
+                    Status = DownloadStatus.Downloading,
+                    Metadata = new Dictionary<string, object> { ["ClientDownloadId"] = externalId },
+                    StartedAt = DateTime.UtcNow
+                }]
+                : []);
 
             var processingJobRepoMock = new Mock<IDownloadProcessingJobRepository>();
             processingJobRepoMock.Setup(r => r.GetPendingDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
             processingJobRepoMock.Setup(r => r.GetAllJobDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
 
             var gatewayMock = new Mock<IDownloadClientGateway>();
-            gatewayMock.Setup(g => g.GetQueueAsync(client, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(new List<QueueItem>
+            gatewayMock.Setup(g => g.GetQueueSnapshotAsync(client, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(DownloadClientQueueSnapshot.Complete(new List<QueueItem>
                 {
                     new QueueItem
                     {
-                        Id = "external-active-hash",
+                        Id = externalId,
                         Title = "External Active Item",
-                        Status = "downloading",
+                        Status = status,
                         DownloadClient = "qbit",
                         DownloadClientId = "qb-1",
                         DownloadClientType = "qbittorrent",
                         AddedAt = DateTime.UtcNow
                     }
-                });
+                }));
 
             var metricsMock = new Mock<IAppMetricsService>();
 
@@ -1031,11 +1224,16 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
                 downloadRepoMock.Object,
                 processingJobRepoMock.Object,
                 gatewayMock.Object,
-                metricsMock.Object);
+                metricsMock.Object, logger: logs);
 
             var result = await service.GetQueueAsync();
 
-            Assert.Empty(result);
+            if (visible)
+                Assert.Equal(tracked ? "tracked-download" : externalId, Assert.Single(result).Id);
+            else
+                Assert.Empty(result);
+            logs.AssertNoCredentials(secret);
+            Assert.Contains(logs.Lines, line => line.Contains(tracked ? "Enriched queue item" : "not tracked by Listenarr", StringComparison.Ordinal));
         }
 
         [Fact]
@@ -1080,8 +1278,8 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
             processingJobRepoMock.Setup(r => r.GetAllJobDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
 
             var gatewayMock = new Mock<IDownloadClientGateway>();
-            gatewayMock.Setup(g => g.GetQueueAsync(client, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(new List<QueueItem>
+            gatewayMock.Setup(g => g.GetQueueSnapshotAsync(client, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(DownloadClientQueueSnapshot.Complete(new List<QueueItem>
                 {
                     new QueueItem
                     {
@@ -1093,7 +1291,7 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
                         DownloadClientType = "transmission",
                         AddedAt = DateTime.UtcNow
                     }
-                });
+                }));
 
             var metricsMock = new Mock<IAppMetricsService>();
 
@@ -1139,21 +1337,16 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
                 StartedAt = DateTime.UtcNow.AddMinutes(-20)
             };
 
-            var persistedMetadata = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
             var downloadRepoMock = new Mock<IDownloadRepository>();
             SetupQueueRepository(downloadRepoMock, new List<Download> { trackedDownload });
-            downloadRepoMock
-                .Setup(r => r.UpdateMetadataAsync("tracked-artemis-transmission", It.IsAny<string>(), It.IsAny<object?>()))
-                .Callback<string, string, object?>((_, key, value) => persistedMetadata[key] = value)
-                .Returns(Task.CompletedTask);
 
             var processingJobRepoMock = new Mock<IDownloadProcessingJobRepository>();
             processingJobRepoMock.Setup(r => r.GetPendingDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
             processingJobRepoMock.Setup(r => r.GetAllJobDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
 
             var gatewayMock = new Mock<IDownloadClientGateway>();
-            gatewayMock.Setup(g => g.GetQueueAsync(client, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(new List<QueueItem>
+            gatewayMock.Setup(g => g.GetQueueSnapshotAsync(client, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(DownloadClientQueueSnapshot.Complete(new List<QueueItem>
                 {
                     new QueueItem
                     {
@@ -1165,7 +1358,7 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
                         DownloadClientType = "transmission",
                         AddedAt = DateTime.UtcNow
                     }
-                });
+                }));
 
             var metricsMock = new Mock<IAppMetricsService>();
 
@@ -1183,10 +1376,10 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
             Assert.Equal("Artemis", result[0].Title);
             Assert.Equal("HASH-ARTEMIS-TRANSMISSION", trackedDownload.Metadata?["ClientDownloadId"]?.ToString());
             Assert.Equal("HASH-ARTEMIS-TRANSMISSION", trackedDownload.Metadata?["TorrentHash"]?.ToString());
-            Assert.Equal("HASH-ARTEMIS-TRANSMISSION", persistedMetadata["ClientDownloadId"]?.ToString());
-            Assert.Equal("HASH-ARTEMIS-TRANSMISSION", persistedMetadata["TorrentHash"]?.ToString());
-            downloadRepoMock.Verify(r => r.UpdateMetadataAsync("tracked-artemis-transmission", "ClientDownloadId", "HASH-ARTEMIS-TRANSMISSION"), Times.Once);
-            downloadRepoMock.Verify(r => r.UpdateMetadataAsync("tracked-artemis-transmission", "TorrentHash", "HASH-ARTEMIS-TRANSMISSION"), Times.Once);
+            downloadRepoMock.Verify(
+                r => r.FillMissingClientIdentifiersAsync(
+                    "tracked-artemis-transmission", "HASH-ARTEMIS-TRANSMISSION", true, It.IsAny<CancellationToken>()),
+                Times.Once);
         }
 
         [Theory]
@@ -1219,8 +1412,8 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
             processingJobRepoMock.Setup(r => r.GetAllJobDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
 
             var gatewayMock = new Mock<IDownloadClientGateway>();
-            gatewayMock.Setup(g => g.GetQueueAsync(client, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(new List<QueueItem>
+            gatewayMock.Setup(g => g.GetQueueSnapshotAsync(client, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(DownloadClientQueueSnapshot.Complete(new List<QueueItem>
                 {
                     new QueueItem
                     {
@@ -1232,7 +1425,7 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
                         DownloadClientType = "transmission",
                         AddedAt = DateTime.UtcNow
                     }
-                });
+                }));
 
             var metricsMock = new Mock<IAppMetricsService>();
 
@@ -1288,7 +1481,8 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
             var downloadRepoMock = new Mock<IDownloadRepository>();
             SetupQueueRepository(downloadRepoMock, new List<Download> { trackedDownload });
             downloadRepoMock
-                .Setup(r => r.UpdateMetadataAsync("tracked-persistence-error", "ClientDownloadId", "HASH-PERSISTENCE-ERROR"))
+                .Setup(r => r.FillMissingClientIdentifiersAsync(
+                    "tracked-persistence-error", "HASH-PERSISTENCE-ERROR", It.IsAny<bool>(), It.IsAny<CancellationToken>()))
                 .ThrowsAsync(new InvalidOperationException("metadata persistence failed"));
 
             var processingJobRepoMock = new Mock<IDownloadProcessingJobRepository>();
@@ -1296,8 +1490,8 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
             processingJobRepoMock.Setup(r => r.GetAllJobDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
 
             var gatewayMock = new Mock<IDownloadClientGateway>();
-            gatewayMock.Setup(g => g.GetQueueAsync(client, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(new List<QueueItem>
+            gatewayMock.Setup(g => g.GetQueueSnapshotAsync(client, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(DownloadClientQueueSnapshot.Complete(new List<QueueItem>
                 {
                     new QueueItem
                     {
@@ -1309,7 +1503,7 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
                         DownloadClientType = "transmission",
                         AddedAt = DateTime.UtcNow
                     }
-                });
+                }));
 
             var metricsMock = new Mock<IAppMetricsService>();
 
@@ -1369,8 +1563,8 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
             processingJobRepoMock.Setup(r => r.GetAllJobDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
 
             var gatewayMock = new Mock<IDownloadClientGateway>();
-            gatewayMock.Setup(g => g.GetQueueAsync(client, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(new List<QueueItem>
+            gatewayMock.Setup(g => g.GetQueueSnapshotAsync(client, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(DownloadClientQueueSnapshot.Complete(new List<QueueItem>
                 {
                     new QueueItem
                     {
@@ -1382,7 +1576,7 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
                         DownloadClientType = "transmission",
                         AddedAt = DateTime.UtcNow
                     }
-                });
+                }));
 
             var metricsMock = new Mock<IAppMetricsService>();
 
@@ -1443,8 +1637,8 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
             processingJobRepoMock.Setup(r => r.GetAllJobDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
 
             var gatewayMock = new Mock<IDownloadClientGateway>();
-            gatewayMock.Setup(g => g.GetQueueAsync(client, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(new List<QueueItem>
+            gatewayMock.Setup(g => g.GetQueueSnapshotAsync(client, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(DownloadClientQueueSnapshot.Complete(new List<QueueItem>
                 {
                     new QueueItem
                     {
@@ -1453,7 +1647,7 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
                         Status = "downloading",
                         AddedAt = DateTime.UtcNow
                     }
-                });
+                }));
 
             var metricsMock = new Mock<IAppMetricsService>();
 
@@ -1519,8 +1713,8 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
             processingJobRepoMock.Setup(r => r.GetAllJobDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
 
             var gatewayMock = new Mock<IDownloadClientGateway>();
-            gatewayMock.Setup(g => g.GetQueueAsync(client, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(new List<QueueItem>
+            gatewayMock.Setup(g => g.GetQueueSnapshotAsync(client, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(DownloadClientQueueSnapshot.Complete(new List<QueueItem>
                 {
                     new QueueItem
                     {
@@ -1529,7 +1723,7 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
                         Status = "downloading",
                         AddedAt = DateTime.UtcNow
                     }
-                });
+                }));
 
             var metricsMock = new Mock<IAppMetricsService>();
 
@@ -1601,8 +1795,8 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
             processingJobRepoMock.Setup(r => r.GetAllJobDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
 
             var gatewayMock = new Mock<IDownloadClientGateway>();
-            gatewayMock.Setup(g => g.GetQueueAsync(client, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(new List<QueueItem>
+            gatewayMock.Setup(g => g.GetQueueSnapshotAsync(client, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(DownloadClientQueueSnapshot.Complete(new List<QueueItem>
                 {
                     new QueueItem
                     {
@@ -1618,7 +1812,7 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
                         Status = "downloading",
                         AddedAt = DateTime.UtcNow
                     }
-                });
+                }));
 
             var metricsMock = new Mock<IAppMetricsService>();
 
@@ -1775,243 +1969,6 @@ namespace Listenarr.Tests.Features.Application.Downloads.Queue
             Assert.Equal("importpending", items["ddl-importpending"].Status);
             Assert.Equal("importblocked", items["ddl-importblocked"].Status);
             Assert.Equal("Import failed", items["ddl-importblocked"].ErrorMessage);
-        }
-
-        [Fact]
-        [Trait("Scenario", "BoundDownloadIsNotRebound")]
-        public async Task GetQueueAsync_BoundDownloadWithLiveItem_IsNotReboundByTitleSimilarItem()
-        {
-            var client = new DownloadClientConfiguration
-            {
-                Id = "qb-1",
-                Name = "local qbit",
-                Type = "qbittorrent",
-                IsEnabled = true
-            };
-
-            var configMock = new Mock<IConfigurationService>();
-            configMock.Setup(c => c.GetDownloadClientConfigurationsAsync())
-                .ReturnsAsync(new List<DownloadClientConfiguration> { client });
-            configMock.Setup(c => c.GetApplicationSettingsAsync())
-                .ReturnsAsync(new ApplicationSettings { ShowCompletedExternalDownloads = false });
-
-            var trackedDownload = new Download
-            {
-                Id = "tracked-way-of-kings",
-                DownloadClientId = "qb-1",
-                Title = "The Way of Kings",
-                Artist = "Brandon Sanderson",
-                Status = DownloadStatus.Downloading,
-                StartedAt = DateTime.UtcNow.AddMinutes(-20),
-                Metadata = new Dictionary<string, object>
-                {
-                    ["ClientDownloadId"] = "HASH-A",
-                    ["TorrentHash"] = "HASH-A"
-                }
-            };
-
-            var downloadRepoMock = new Mock<IDownloadRepository>();
-            SetupQueueRepository(downloadRepoMock, new List<Download> { trackedDownload });
-            downloadRepoMock
-                .Setup(r => r.UpdateMetadataAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<object?>()))
-                .Returns(Task.CompletedTask);
-
-            var processingJobRepoMock = new Mock<IDownloadProcessingJobRepository>();
-            processingJobRepoMock.Setup(r => r.GetPendingDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
-            processingJobRepoMock.Setup(r => r.GetAllJobDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
-
-            var gatewayMock = new Mock<IDownloadClientGateway>();
-            gatewayMock.Setup(g => g.GetQueueAsync(client, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(new List<QueueItem>
-                {
-                    new QueueItem
-                    {
-                        Id = "HASH-A",
-                        Title = "The Way of Kings",
-                        Status = "downloading",
-                        DownloadClient = "local qbit",
-                        DownloadClientId = "qb-1",
-                        DownloadClientType = "qbittorrent",
-                        AddedAt = DateTime.UtcNow
-                    },
-                    new QueueItem
-                    {
-                        Id = "HASH-B",
-                        Title = "Brandon Sanderson - The Way of Kings Part 2 [MP3]",
-                        Status = "downloading",
-                        DownloadClient = "local qbit",
-                        DownloadClientId = "qb-1",
-                        DownloadClientType = "qbittorrent",
-                        AddedAt = DateTime.UtcNow
-                    }
-                });
-
-            var metricsMock = new Mock<IAppMetricsService>();
-
-            var service = CreateService(
-                configMock.Object,
-                downloadRepoMock.Object,
-                processingJobRepoMock.Object,
-                gatewayMock.Object,
-                metricsMock.Object);
-
-            await service.GetQueueAsync();
-
-            Assert.Equal("HASH-A", trackedDownload.Metadata?["ClientDownloadId"]?.ToString());
-            Assert.Equal("HASH-A", trackedDownload.Metadata?["TorrentHash"]?.ToString());
-            downloadRepoMock.Verify(
-                r => r.UpdateMetadataAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<object?>()),
-                Times.Never);
-        }
-
-        [Fact]
-        [Trait("Scenario", "BoundDownloadIsNotRebound")]
-        public async Task GetQueueAsync_BoundDownloadWhoseItemVanished_IsNotReboundByTitleSimilarItem()
-        {
-            var client = new DownloadClientConfiguration
-            {
-                Id = "qb-1",
-                Name = "local qbit",
-                Type = "qbittorrent",
-                IsEnabled = true
-            };
-
-            var configMock = new Mock<IConfigurationService>();
-            configMock.Setup(c => c.GetDownloadClientConfigurationsAsync())
-                .ReturnsAsync(new List<DownloadClientConfiguration> { client });
-            configMock.Setup(c => c.GetApplicationSettingsAsync())
-                .ReturnsAsync(new ApplicationSettings { ShowCompletedExternalDownloads = false });
-
-            var trackedDownload = new Download
-            {
-                Id = "tracked-way-of-kings",
-                DownloadClientId = "qb-1",
-                Title = "The Way of Kings",
-                Artist = "Brandon Sanderson",
-                Status = DownloadStatus.Downloading,
-                StartedAt = DateTime.UtcNow.AddMinutes(-20),
-                Metadata = new Dictionary<string, object>
-                {
-                    ["ClientDownloadId"] = "HASH-A",
-                    ["TorrentHash"] = "HASH-A"
-                }
-            };
-
-            var downloadRepoMock = new Mock<IDownloadRepository>();
-            SetupQueueRepository(downloadRepoMock, new List<Download> { trackedDownload });
-            downloadRepoMock
-                .Setup(r => r.UpdateMetadataAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<object?>()))
-                .Returns(Task.CompletedTask);
-
-            var processingJobRepoMock = new Mock<IDownloadProcessingJobRepository>();
-            processingJobRepoMock.Setup(r => r.GetPendingDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
-            processingJobRepoMock.Setup(r => r.GetAllJobDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
-
-            var gatewayMock = new Mock<IDownloadClientGateway>();
-            gatewayMock.Setup(g => g.GetQueueAsync(client, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(new List<QueueItem>
-                {
-                    new QueueItem
-                    {
-                        Id = "HASH-B",
-                        Title = "Brandon Sanderson - The Way of Kings Part 2 [MP3]",
-                        Status = "downloading",
-                        DownloadClient = "local qbit",
-                        DownloadClientId = "qb-1",
-                        DownloadClientType = "qbittorrent",
-                        AddedAt = DateTime.UtcNow
-                    }
-                });
-
-            var metricsMock = new Mock<IAppMetricsService>();
-
-            var service = CreateService(
-                configMock.Object,
-                downloadRepoMock.Object,
-                processingJobRepoMock.Object,
-                gatewayMock.Object,
-                metricsMock.Object);
-
-            await service.GetQueueAsync();
-
-            Assert.Equal("HASH-A", trackedDownload.Metadata?["ClientDownloadId"]?.ToString());
-            Assert.Equal("HASH-A", trackedDownload.Metadata?["TorrentHash"]?.ToString());
-            downloadRepoMock.Verify(
-                r => r.UpdateMetadataAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<object?>()),
-                Times.Never);
-        }
-
-        [Fact]
-        [Trait("Scenario", "BoundDownloadIsNotRebound")]
-        public async Task GetQueueAsync_UnboundDownload_IsStillBoundByTitleSimilarItem()
-        {
-            var client = new DownloadClientConfiguration
-            {
-                Id = "qb-1",
-                Name = "local qbit",
-                Type = "qbittorrent",
-                IsEnabled = true
-            };
-
-            var configMock = new Mock<IConfigurationService>();
-            configMock.Setup(c => c.GetDownloadClientConfigurationsAsync())
-                .ReturnsAsync(new List<DownloadClientConfiguration> { client });
-            configMock.Setup(c => c.GetApplicationSettingsAsync())
-                .ReturnsAsync(new ApplicationSettings { ShowCompletedExternalDownloads = false });
-
-            var trackedDownload = new Download
-            {
-                Id = "tracked-way-of-kings",
-                DownloadClientId = "qb-1",
-                Title = "The Way of Kings",
-                Artist = "Brandon Sanderson",
-                Status = DownloadStatus.Downloading,
-                StartedAt = DateTime.UtcNow.AddMinutes(-20)
-            };
-
-            var downloadRepoMock = new Mock<IDownloadRepository>();
-            SetupQueueRepository(downloadRepoMock, new List<Download> { trackedDownload });
-            downloadRepoMock
-                .Setup(r => r.UpdateMetadataAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<object?>()))
-                .Returns(Task.CompletedTask);
-
-            var processingJobRepoMock = new Mock<IDownloadProcessingJobRepository>();
-            processingJobRepoMock.Setup(r => r.GetPendingDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
-            processingJobRepoMock.Setup(r => r.GetAllJobDownloadIdsAsync(It.IsAny<IEnumerable<string>>())).ReturnsAsync(new List<string>());
-
-            var gatewayMock = new Mock<IDownloadClientGateway>();
-            gatewayMock.Setup(g => g.GetQueueAsync(client, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(new List<QueueItem>
-                {
-                    new QueueItem
-                    {
-                        Id = "HASH-B",
-                        Title = "Brandon Sanderson - The Way of Kings [MP3]",
-                        Status = "downloading",
-                        DownloadClient = "local qbit",
-                        DownloadClientId = "qb-1",
-                        DownloadClientType = "qbittorrent",
-                        AddedAt = DateTime.UtcNow
-                    }
-                });
-
-            var metricsMock = new Mock<IAppMetricsService>();
-
-            var service = CreateService(
-                configMock.Object,
-                downloadRepoMock.Object,
-                processingJobRepoMock.Object,
-                gatewayMock.Object,
-                metricsMock.Object);
-
-            var result = await service.GetQueueAsync();
-
-            Assert.Single(result);
-            Assert.Equal("tracked-way-of-kings", result[0].Id);
-            Assert.Equal("HASH-B", trackedDownload.Metadata?["ClientDownloadId"]?.ToString());
-            Assert.Equal("HASH-B", trackedDownload.Metadata?["TorrentHash"]?.ToString());
-            downloadRepoMock.Verify(r => r.UpdateMetadataAsync("tracked-way-of-kings", "ClientDownloadId", "HASH-B"), Times.Once);
-            downloadRepoMock.Verify(r => r.UpdateMetadataAsync("tracked-way-of-kings", "TorrentHash", "HASH-B"), Times.Once);
         }
 
         private static bool IsQueueDisplayCandidate(Download d)

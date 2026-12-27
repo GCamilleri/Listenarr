@@ -427,6 +427,67 @@ namespace Listenarr.Tests.Features.Api.Features.Library
         }
 
         [Fact]
+        public async Task MoveAudiobook_ManagedFilesWithRelativeLegacyBasePath_RequiresRepair()
+        {
+            var moveQueue = CreateStrictMoveQueueMock();
+            Init(services => services.WithSingleton(moveQueue.Object));
+            var root = FileService.GetTempDirectory("legacy-invalid-placement");
+            await AddAuthorizedRootAsync(root, "Managed Library");
+            var book = Path.Join(root, "Book");
+            var audiobook = await _audiobookRepository.AddAsync(new AudiobookBuilder()
+                .WithTitle("Legacy Book").WithBasePath("relative-book").Build());
+            await AddTrackedFileAsync(audiobook, book, identityBoundary: book);
+
+            var result = await _provider.GetRequiredService<LibraryController>().EnqueueMove(
+                audiobook.Id, new LibraryController.MoveRequest
+                {
+                    DestinationPath = Path.Join(root, "New Book"),
+                    MoveFiles = true,
+                    DeleteEmptySource = false
+                });
+            var rejected = Assert.IsType<BadRequestObjectResult>(result);
+            Assert.Contains("move_placement_invalid", rejected.Value?.ToString() ?? string.Empty);
+            moveQueue.Verify(service => service.EnqueueMoveAsync(
+                It.IsAny<MoveEnqueueCommand>(), It.IsAny<CancellationToken>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task MoveAudiobook_ManagedNestedLayout_PreservesLogicalDestination()
+        {
+            MoveEnqueueCommand? captured = null;
+            var moveQueue = CreateMoveQueueMock();
+            moveQueue.Setup(service => service.EnqueueMoveAsync(
+                    It.IsAny<MoveEnqueueCommand>(), It.IsAny<CancellationToken>()))
+                .Callback<MoveEnqueueCommand, CancellationToken>((command, _) => captured = command)
+                .ReturnsAsync(Guid.NewGuid());
+            Init(services => services.WithSingleton(moveQueue.Object));
+            var root = FileService.GetTempDirectory("managed-nested-placement");
+            await AddAuthorizedRootAsync(root, "Managed Library");
+            var book = Path.Join(root, "Author", "Book");
+            var nested = Path.Join(book, "Chapters", "MP3");
+            var destination = Path.Join(root, "Custom Book");
+            var audiobook = await _audiobookRepository.AddAsync(new AudiobookBuilder()
+                .WithTitle("Nested Book").WithBasePath(book).Build());
+            await AddTrackedFileAsync(audiobook, nested, identityBoundary: nested);
+
+            var result = await _provider.GetRequiredService<LibraryController>().EnqueueMove(
+                audiobook.Id, new LibraryController.MoveRequest
+                {
+                    SourcePath = book,
+                    DestinationPath = destination,
+                    MoveFiles = true,
+                    DeleteEmptySource = false
+                });
+
+            Assert.IsType<AcceptedResult>(result);
+            Assert.NotNull(captured);
+            Assert.Equal(nested, captured.SourcePath);
+            Assert.Equal(Path.Join(destination, "Chapters", "MP3"), captured.TargetPath);
+            Assert.Equal(new MovePlacementCoordinates(book, destination), captured.Placement);
+            Assert.Equal(root, captured.SourceCleanupBoundary);
+        }
+
+        [Fact]
         public async Task MoveAudiobook_BroadBasePath_QueuesOnlyTrackedBookManifest()
         {
             MoveEnqueueCommand? captured = null;
@@ -839,7 +900,9 @@ namespace Listenarr.Tests.Features.Api.Features.Library
                     command.AudiobookId == audiobook.Id
                     && command.TargetPath == FileUtils.NormalizeStoredPath(target)
                     && command.SourcePath == source
-                    && command.DeleteEmptySource
+                    && !command.DeleteEmptySource
+                    && command.ForceCopyAndRetainSource
+                    && command.SourceCleanupMode == MoveSourceCleanupMode.RetainSource
                     && command.SourceCleanupBoundary == series),
                 It.IsAny<CancellationToken>()), Times.Once);
         }
@@ -1484,7 +1547,7 @@ namespace Listenarr.Tests.Features.Api.Features.Library
         [Fact]
         [Trait("Method", "EnqueueMove")]
         [Trait("Scenario", "UnconfirmedManagedRootBlocksPhysicalMove")]
-        public async Task MoveAudiobook_UnconfirmedManagedRoot_BlocksPhysicalMove()
+        public async Task MoveAudiobook_ManagedRootWithoutPhysicalIdentity_AllowsPhysicalMove()
         {
             var moveQueue = CreateMoveQueueMock();
             Init(services => services.WithSingleton(moveQueue.Object));
@@ -1518,14 +1581,10 @@ namespace Listenarr.Tests.Features.Api.Features.Library
                     MoveFiles = true
                 });
 
-            var badRequest = Assert.IsType<BadRequestObjectResult>(result);
-            Assert.Contains(
-                "physical identity is unavailable",
-                badRequest.Value?.ToString() ?? string.Empty,
-                StringComparison.OrdinalIgnoreCase);
+            Assert.IsType<AcceptedResult>(result);
             moveQueue.Verify(service => service.EnqueueMoveAsync(
                 It.IsAny<MoveEnqueueCommand>(),
-                It.IsAny<CancellationToken>()), Times.Never);
+                It.IsAny<CancellationToken>()), Times.Once);
         }
 
         [Fact]
@@ -1785,10 +1844,7 @@ namespace Listenarr.Tests.Features.Api.Features.Library
                 It.Is<MoveEnqueueCommand>(command =>
                     command.SourcePath == sourceRootPath
                     && !command.DeleteEmptySource
-                    && command.SourceCleanupBoundary == sourceRootPath
-                    && command.SourceBoundaryDirectoryObjectIdentityVersion > 0
-                    && !string.IsNullOrWhiteSpace(
-                        command.SourceBoundaryDirectoryObjectIdentity)),
+                    && command.SourceCleanupBoundary == sourceRootPath),
                 It.IsAny<CancellationToken>()), Times.Once);
         }
 
@@ -1834,10 +1890,7 @@ namespace Listenarr.Tests.Features.Api.Features.Library
                     command.SourcePath == sourcePath
                     && command.SourceIdentity.BoundaryPath == sourcePath
                     && command.DeleteEmptySource
-                    && command.SourceCleanupBoundary == rootPath
-                    && command.SourceBoundaryDirectoryObjectIdentityVersion > 0
-                    && !string.IsNullOrWhiteSpace(
-                        command.SourceBoundaryDirectoryObjectIdentity)),
+                    && command.SourceCleanupBoundary == rootPath),
                 It.IsAny<CancellationToken>()), Times.Once);
         }
 
@@ -1883,10 +1936,7 @@ namespace Listenarr.Tests.Features.Api.Features.Library
                     command.SourcePath == sourcePath
                     && command.SourceIdentity.BoundaryPath == sourcePath
                     && !command.DeleteEmptySource
-                    && command.SourceCleanupBoundary == rootPath
-                    && command.SourceBoundaryDirectoryObjectIdentityVersion > 0
-                    && !string.IsNullOrWhiteSpace(
-                        command.SourceBoundaryDirectoryObjectIdentity)),
+                    && command.SourceCleanupBoundary == rootPath),
                 It.IsAny<CancellationToken>()), Times.Once);
         }
 
@@ -1923,7 +1973,7 @@ namespace Listenarr.Tests.Features.Api.Features.Library
 
             var badRequest = Assert.IsType<BadRequestObjectResult>(result);
             Assert.Contains(
-                "source_physical_identity_unavailable",
+                "source_filesystem_authority_unavailable",
                 badRequest.Value?.ToString() ?? string.Empty,
                 StringComparison.OrdinalIgnoreCase);
             moveQueue.Verify(service => service.EnqueueMoveAsync(
@@ -2017,7 +2067,7 @@ namespace Listenarr.Tests.Features.Api.Features.Library
 
             var badRequest = Assert.IsType<BadRequestObjectResult>(result);
             Assert.Contains(
-                "source_physical_identity_unavailable",
+                "source_filesystem_authority_unavailable",
                 badRequest.Value?.ToString() ?? string.Empty,
                 StringComparison.OrdinalIgnoreCase);
             moveQueue.Verify(service => service.EnqueueMoveAsync(
@@ -2028,7 +2078,7 @@ namespace Listenarr.Tests.Features.Api.Features.Library
         [Fact]
         [Trait("Method", "EnqueueMove")]
         [Trait("Scenario", "UnconfirmedManagedSourceRootBlocksPhysicalMove")]
-        public async Task MoveAudiobook_UnconfirmedManagedSourceRoot_BlocksMoveToHealthyRoot()
+        public async Task MoveAudiobook_ManagedSourceWithoutPhysicalIdentity_AllowsMoveToHealthyRoot()
         {
             var moveQueue = CreateMoveQueueMock();
             Init(services => services.WithSingleton(moveQueue.Object));
@@ -2084,14 +2134,10 @@ namespace Listenarr.Tests.Features.Api.Features.Library
                     MoveFiles = true
                 });
 
-            var badRequest = Assert.IsType<BadRequestObjectResult>(result);
-            Assert.Contains(
-                "source_physical_identity_unavailable",
-                badRequest.Value?.ToString() ?? string.Empty,
-                StringComparison.OrdinalIgnoreCase);
+            Assert.IsType<AcceptedResult>(result);
             moveQueue.Verify(service => service.EnqueueMoveAsync(
                 It.IsAny<MoveEnqueueCommand>(),
-                It.IsAny<CancellationToken>()), Times.Never);
+                It.IsAny<CancellationToken>()), Times.Once);
         }
 
         [Fact]
@@ -2455,7 +2501,9 @@ namespace Listenarr.Tests.Features.Api.Features.Library
                     command.AudiobookId == audiobook.Id
                     && command.TargetPath == FileUtils.NormalizeStoredPath(targetPath)
                     && command.SourcePath == sourcePath
-                    && command.DeleteEmptySource
+                    && !command.DeleteEmptySource
+                    && command.ForceCopyAndRetainSource
+                    && command.SourceCleanupMode == MoveSourceCleanupMode.RetainSource
                     && command.SourceCleanupBoundary == outputPath),
                 It.IsAny<CancellationToken>()), Times.Once);
         }
@@ -2604,7 +2652,7 @@ namespace Listenarr.Tests.Features.Api.Features.Library
             var badRequest = Assert.IsType<BadRequestObjectResult>(result);
             var payload = System.Text.Json.JsonSerializer.Serialize(badRequest.Value);
             Assert.Contains(
-                "source_physical_identity_unavailable",
+                "source_filesystem_authority_unavailable",
                 payload,
                 StringComparison.Ordinal);
             mockMoveQueue.Verify(service => service.EnqueueMoveAsync(

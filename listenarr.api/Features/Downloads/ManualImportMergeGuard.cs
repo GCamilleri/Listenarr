@@ -11,94 +11,103 @@ using Listenarr.Domain.Common;
 
 namespace Listenarr.Api.Features.Downloads;
 
-public enum ManualImportMergeDecision
-{
-    /// <summary>The audiobook tracks no files yet, or its files live in the planned folder.</summary>
-    Allowed,
-
-    /// <summary>
-    /// The audiobook already tracks files in a folder unrelated to the planned one.
-    /// Registering here would fold two books into a single library entity.
-    /// </summary>
-    RefusedFilesElsewhere
-}
-
 /// <summary>
-/// Decides whether registering an incoming file against an audiobook would merge two
-/// distinct books into one entity. The scan path never merges because it attributes by
-/// folder; manual import registers by explicit audiobook id and so needs this check.
+/// Decides whether an incoming file can join an audiobook that already has files. Manual
+/// import registers by explicit audiobook id and keeps the book's existing folder, so a
+/// wrong match would silently mix two books in one folder. The file therefore has to show
+/// that it belongs: by ASIN, or by a tag, file or folder name that names this book.
 /// </summary>
 public static class ManualImportMergeGuard
 {
-    public const string RefusalWarningCode = "audiobook_already_has_files_elsewhere";
+    public const string RefusalWarningCode = "audiobook_already_has_files";
 
     public const string RefusalMessage =
-        "The audiobook already has files in a different folder. "
-        + "Importing here would merge two books into one library entry.";
+        "The audiobook already has files, and nothing in this file's tags or name shows that it is the same book. "
+        + "Importing it could mix two books together.";
 
-    public static ManualImportMergeDecision Evaluate(
-        IEnumerable<string?> existingTrackedFilePaths,
-        string plannedBasePath,
-        FileSystemPathSemantics semantics)
+    // Words that surround a title without naming a different book.
+    private static readonly HashSet<string> NeutralWords = new(StringComparer.Ordinal)
     {
-        ArgumentNullException.ThrowIfNull(existingTrackedFilePaths);
-        if (string.IsNullOrWhiteSpace(plannedBasePath))
+        "a", "an", "and", "the", "by", "of",
+        "abridged", "unabridged", "audiobook", "audio", "book", "bk", "vol", "volume",
+        "part", "pt", "cd", "disc", "disk", "chapter", "track",
+        "mp3", "m4b", "m4a", "flac", "kbps"
+    };
+
+    public static bool BelongsToAudiobook(
+        Audiobook audiobook,
+        AudioMetadata? metadata,
+        string sourcePath)
+    {
+        ArgumentNullException.ThrowIfNull(audiobook);
+        if (!string.IsNullOrWhiteSpace(audiobook.Asin)
+            && string.Equals(
+                audiobook.Asin.Trim(),
+                metadata?.Asin?.Trim(),
+                StringComparison.OrdinalIgnoreCase))
         {
-            return ManualImportMergeDecision.Allowed;
+            return true;
         }
 
-        var sawTrackedFile = false;
-        foreach (var filePath in existingTrackedFilePaths)
+        var seriesWords = Words(audiobook.Series)
+            .Concat(audiobook.SeriesMemberships?.SelectMany(series => Words(series.SeriesName)) ?? [])
+            .ToHashSet(StringComparer.Ordinal);
+        var titleWords = SignificantWords(audiobook.Title);
+        // "Mistborn: The Final Empire" in the Mistborn series is often tagged without the
+        // series name, so only the rest of the title is required.
+        var requiredWords = titleWords.Where(word => !seriesWords.Contains(word)).ToList();
+        if (requiredWords.Count == 0)
         {
-            if (string.IsNullOrWhiteSpace(filePath))
-            {
-                continue;
-            }
-
-            string? directory;
-            try
-            {
-                directory = Path.GetDirectoryName(filePath);
-            }
-            catch (Exception exception) when (exception is
-                ArgumentException or PathTooLongException)
-            {
-                // Unreadable legacy path metadata is not evidence of a second book.
-                continue;
-            }
-
-            if (string.IsNullOrWhiteSpace(directory))
-            {
-                continue;
-            }
-
-            sawTrackedFile = true;
-            try
-            {
-                if (FileSystemPathIdentity.IsSameOrInside(
-                        directory,
-                        plannedBasePath,
-                        semantics)
-                    || FileSystemPathIdentity.IsSameOrInside(
-                        plannedBasePath,
-                        directory,
-                        semantics))
-                {
-                    return ManualImportMergeDecision.Allowed;
-                }
-            }
-            catch (Exception exception) when (exception is
-                ArgumentException or InvalidOperationException
-                    or NotSupportedException or PathTooLongException
-                    or System.Security.SecurityException)
-            {
-                // Comparison failure is not proof of relatedness. Fail closed by
-                // leaving this file counted but unmatched.
-            }
+            requiredWords = titleWords;
+        }
+        if (requiredWords.Count == 0)
+        {
+            return false;
         }
 
-        return sawTrackedFile
-            ? ManualImportMergeDecision.RefusedFilesElsewhere
-            : ManualImportMergeDecision.Allowed;
+        var knownWords = titleWords
+            .Concat(seriesWords)
+            .Concat(Words(audiobook.Subtitle))
+            .Concat(audiobook.Authors?.SelectMany(Words) ?? [])
+            .Concat(audiobook.Narrators?.SelectMany(Words) ?? [])
+            .ToHashSet(StringComparer.Ordinal);
+
+        return Labels(metadata, sourcePath).Any(label =>
+        {
+            var labelWords = Words(label).ToList();
+            // Words left over belong to another title: "Mistborn: Secret History" is not
+            // "Mistborn", even though it contains it.
+            return requiredWords.All(labelWords.Contains)
+                && labelWords.All(word =>
+                    knownWords.Contains(word)
+                    || NeutralWords.Contains(word)
+                    // A number is a track, year or series position, unless the title is one.
+                    || word.All(char.IsDigit));
+        });
     }
+
+    private static IEnumerable<string?> Labels(AudioMetadata? metadata, string sourcePath)
+    {
+        yield return metadata?.Album;
+        yield return metadata?.Title;
+        yield return Path.GetFileNameWithoutExtension(sourcePath);
+
+        var folder = Path.GetDirectoryName(sourcePath);
+        while (DiscFolderRules.IsDiscDirectory(Path.GetFileName(folder)))
+        {
+            folder = Path.GetDirectoryName(folder);
+        }
+        yield return Path.GetFileName(folder);
+    }
+
+    private static List<string> SignificantWords(string? value)
+    {
+        var words = Words(value).ToList();
+        var significant = words.Where(word => !NeutralWords.Contains(word)).ToList();
+        return significant.Count > 0 ? significant : words;
+    }
+
+    private static IEnumerable<string> Words(string? value) =>
+        FileUtils.NormalizeComparisonValue(value?.Replace("'", string.Empty).Replace("\u2019", string.Empty))
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries);
 }

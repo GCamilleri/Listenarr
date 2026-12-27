@@ -62,6 +62,70 @@ namespace Listenarr.Tests.Features.Application.Audiobooks.Renaming
         }
 
         [Fact]
+        public async Task PreviewRename_NestedFilePattern_DoesNotNarrowLogicalBookDirectory()
+        {
+            var bookPath = Path.Join(_tempRoot, "Author", "Book");
+            var settings = new ApplicationSettings
+            {
+                OutputPath = _tempRoot,
+                FolderNamingPattern = "{Author}/{Title}",
+                FileNamingPattern = "Chapters/MP3/{Title}"
+            };
+            var (service, db, _) = BuildService(settings);
+            db.Audiobooks.Add(new Audiobook
+            {
+                Id = 101,
+                Title = "Book",
+                Authors = ["Author"],
+                BasePath = bookPath,
+                Files = [new AudiobookFile
+                {
+                    Id = 1011, AudiobookId = 101,
+                    Path = Path.Join(bookPath, "old.m4b"), Format = "m4b"
+                }]
+            });
+            await db.SaveChangesAsync();
+            var preview = Assert.Single(await service.PreviewRenameAsync([101]));
+            Assert.Equal(bookPath, preview.NewFolderPath);
+            Assert.False(preview.FolderChanged);
+            Assert.Equal(Path.Join(bookPath, "Chapters", "MP3", "Book.m4b"),
+                Assert.Single(preview.FileRenames).NewPath);
+        }
+
+        [Fact]
+        public async Task PreviewRename_TitleAndSubtitleTokensAreIndependent()
+        {
+            var previous = Path.Join(_tempRoot, "Inbox");
+            Directory.CreateDirectory(previous);
+            var settings = new ApplicationSettings
+            {
+                OutputPath = _tempRoot,
+                FolderNamingPattern = "{Author}/{Title}/{Subtitle}",
+                FileNamingPattern = "{Title}"
+            };
+            var (service, db, _) = BuildService(settings);
+            db.Audiobooks.Add(new Audiobook
+            {
+                Id = 1,
+                Title = "The Book",
+                Subtitle = "The Subtitle",
+                Authors = ["The Author"],
+                BasePath = previous,
+                Files = [new AudiobookFile
+                {
+                    Id = 11, AudiobookId = 1, Path = Path.Join(previous, "old.m4b"), Format = "m4b"
+                }]
+            });
+            await db.SaveChangesAsync();
+
+            var preview = Assert.Single(await service.PreviewRenameAsync([1]));
+            var destination = Path.Join(_tempRoot, "The Author", "The Book", "The Subtitle");
+            Assert.Equal(destination, preview.NewFolderPath);
+            Assert.Equal(Path.Join(destination, "The Book.m4b"),
+                Assert.Single(preview.FileRenames).NewPath);
+        }
+
+        [Fact]
         public async Task PreviewRename_UsesExtendedMetadataVariables()
         {
             var settings = new ApplicationSettings
@@ -263,6 +327,39 @@ namespace Listenarr.Tests.Features.Application.Audiobooks.Renaming
             Assert.Equal(
                 NormalizePath(Path.Join(managedRoot, "Frank Herbert", "Dune")),
                 preview.NewFolderPath);
+        }
+
+        [Fact]
+        public async Task ExecuteRename_PinnedBookOrganizedByPattern_LosesItsPin()
+        {
+            var (service, db, _, managedRoot) = await BuildPinnedBookAsync(
+                audiobookId: 404,
+                basePathIsUserPinned: true);
+            var preview = Assert.Single(await service.PreviewRenameAsync([404], includePinned: true));
+
+            var result = Assert.Single(await service.ExecuteRenameAsync([
+                new RenameOperation
+                {
+                    AudiobookId = preview.AudiobookId,
+                    CurrentFolderPath = preview.CurrentFolderPath,
+                    CurrentFolderSemantics = preview.CurrentFolderSemantics,
+                    NewFolderPath = preview.NewFolderPath,
+                    FileRenames = preview.FileRenames
+                        .Select(file => new FileRenameOperation
+                        {
+                            FileId = file.FileId,
+                            CurrentPath = file.CurrentPath,
+                            NewPath = file.NewPath
+                        })
+                        .ToList()
+                }
+            ]));
+
+            Assert.True(result.Success, result.Error);
+            db.ChangeTracker.Clear();
+            var stored = Assert.Single(db.Audiobooks);
+            Assert.Equal(NormalizePath(Path.Join(managedRoot, "Frank Herbert", "Dune")), stored.BasePath);
+            Assert.False(stored.BasePathIsUserPinned);
         }
 
         [Fact]
@@ -940,8 +1037,11 @@ namespace Listenarr.Tests.Features.Application.Audiobooks.Renaming
             Assert.False(Directory.Exists(Path.Join(outsideRoot, "Book")));
         }
 
-        [Fact]
-        public async Task ExecuteRename_RollsBackCompletedFileMovesAfterFailure()
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(2)]
+        public async Task ExecuteRename_RollsBackCompletedFileMovesAfterFailure(int failureMode)
         {
             var libraryRoot = Path.Join(_tempRoot, "library");
             var sourceFolder = Path.Join(libraryRoot, "Old");
@@ -962,34 +1062,62 @@ namespace Listenarr.Tests.Features.Application.Audiobooks.Renaming
                 FileNamingPattern = "{Title}"
             };
             var forwardOperationIds = new List<Guid>();
+            var disposedLeaseCount = 0;
 
-            var (service, db, dbName) = BuildService(settings, fileMover =>
-            {
-                fileMover.Setup(mover => mover.MoveFilePreservingPhysicalIdentityAsync(
-                        It.Is<string>(source => PathsEqualForTest(source, firstSourcePath)),
-                        It.Is<string>(dest => PathsEqualForTest(dest, firstTargetPath)),
-                        It.IsAny<string>(),
-                        It.IsAny<Guid>(),
-                        7,
-                        71))
-                    .Returns<string, string, string, Guid, int, int>(
-                        (source, dest, expectedIdentity, operationId, _, _) =>
+            var verifiedCoordinator = BuildVerifiedRenameCoordinator(
+                (source, destination, operationId, _) =>
+                {
+                    if (PathsEqualForTest(destination, secondTargetPath))
+                    {
+                        if (failureMode == 2)
                         {
-                            Assert.Equal(expectedIdentity, GetPhysicalObjectIdentity(source));
-                            forwardOperationIds.Add(operationId);
-                            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                            File.Move(source, dest, overwrite: true);
-                            return Task.FromResult(true);
-                        });
-                fileMover.Setup(mover => mover.MoveFilePreservingPhysicalIdentityAsync(
-                    It.IsAny<string>(),
-                    It.Is<string>(dest => dest.EndsWith("Part 2.m4b", StringComparison.OrdinalIgnoreCase)),
-                    It.IsAny<string>(),
-                    It.IsAny<Guid>(),
-                    It.IsAny<int>(),
-                    It.IsAny<int>()))
-                    .ReturnsAsync(false);
-            });
+                            throw new OperationCanceledException("Injected publication cancellation.");
+                        }
+                        return Task.FromResult(
+                            new VerifiedFileRenamePreparationResult(
+                                false,
+                                Error: "Injected second verified publication failure."));
+                    }
+
+                    Assert.True(PathsEqualForTest(source, firstSourcePath));
+                    Assert.True(PathsEqualForTest(destination, firstTargetPath));
+                    forwardOperationIds.Add(operationId);
+                    Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                    File.Copy(source, destination, overwrite: false);
+                    return Task.FromResult(
+                        new VerifiedFileRenamePreparationResult(
+                            true,
+                            new TestVerifiedRenameLease(
+                                operationId,
+                                rollBack: () =>
+                                {
+                                    if (failureMode == 1)
+                                    {
+                                        throw new IOException("Injected rollback failure.");
+                                    }
+                                    if (File.Exists(destination))
+                                    {
+                                        File.Delete(destination);
+                                    }
+
+                                    return File.Exists(source);
+                                },
+                                complete: () =>
+                                {
+                                    if (File.Exists(source))
+                                    {
+                                        File.Delete(source);
+                                    }
+
+                                    return VerifiedFileRenameRetirementOutcome
+                                        .Completed;
+                                },
+                                dispose: () => disposedLeaseCount++)));
+                });
+            var (service, db, dbName) = BuildService(
+                settings,
+                verifiedFileRenameTransactionCoordinatorOverride:
+                    verifiedCoordinator);
 
             db.Audiobooks.Add(new Audiobook
             {
@@ -1031,138 +1159,54 @@ namespace Listenarr.Tests.Features.Application.Audiobooks.Renaming
                     }
                 }
             };
-            var results = await service.ExecuteRenameAsync(operations);
-
-            var result = Assert.Single(results);
-            Assert.False(result.Success);
-            Assert.Equal(2, result.RenamedFiles.Count);
-            Assert.Contains(result.RenamedFiles, item => item.FileId == 71 && item.RolledBack && !item.Success);
-            Assert.Contains(result.RenamedFiles, item => item.FileId == 72 && !item.Success && !item.RolledBack);
-
-            await using var verifyDb = CreateContext(dbName);
-            var saved = await verifyDb.Audiobooks.Include(a => a.Files).SingleAsync(a => a.Id == 7);
-
-            Assert.Equal(NormalizePath(sourceFolder), NormalizePath(saved.BasePath));
-            Assert.Contains(saved.Files!, file => file.Id == 71 && NormalizePath(file.Path) == NormalizePath(firstSourcePath));
-            Assert.Contains(saved.Files!, file => file.Id == 72 && NormalizePath(file.Path) == NormalizePath(secondSourcePath));
+            List<RenameResult> results = [];
+            if (failureMode == 2)
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                    service.ExecuteRenameAsync(operations));
+            }
+            else
+            {
+                results = await service.ExecuteRenameAsync(operations);
+                Assert.False(Assert.Single(results).Success);
+            }
+            Assert.Equal(1, disposedLeaseCount);
             Assert.True(File.Exists(firstSourcePath));
             Assert.True(File.Exists(secondSourcePath));
-            Assert.False(File.Exists(firstTargetPath));
-            Assert.False(File.Exists(secondTargetPath));
-
-            var retry = Assert.Single(await service.ExecuteRenameAsync(operations));
-            Assert.False(retry.Success);
-            Assert.True(File.Exists(firstSourcePath));
-            Assert.True(File.Exists(secondSourcePath));
-            Assert.False(File.Exists(firstTargetPath));
-            Assert.False(File.Exists(secondTargetPath));
-            Assert.Equal(2, forwardOperationIds.Count);
-            Assert.NotEqual(forwardOperationIds[0], forwardOperationIds[1]);
-        }
-
-        [Theory]
-        [InlineData(true)]
-        [InlineData(false)]
-        public async Task ExecuteRename_StorageRequiringVerifiedCopy_MovesAndRollsBackThroughIt(
-            bool secondMoveSucceeds)
-        {
-            var libraryRoot = Path.Join(_tempRoot, $"verified-copy-{secondMoveSucceeds}");
-            var folder = Path.Join(libraryRoot, "Book");
-            Directory.CreateDirectory(folder);
-            var firstSource = Path.Join(folder, "a.m4b");
-            var secondSource = Path.Join(folder, "b.m4b");
-            var firstTarget = Path.Join(folder, "Part 1.m4b");
-            var secondTarget = Path.Join(folder, "Part 2.m4b");
-            await File.WriteAllTextAsync(firstSource, "first");
-            await File.WriteAllTextAsync(secondSource, "second");
-            var settings = new ApplicationSettings
+            if (failureMode != 0)
             {
-                OutputPath = libraryRoot,
-                FolderNamingPattern = "{Title}",
-                FileNamingPattern = "{Title}"
-            };
-            var moves = new List<(string Source, string Destination)>();
-            Mock<IFileMover>? mock = null;
-            var (service, db, _) = BuildService(settings, fileMover =>
+                Assert.True(File.Exists(firstTargetPath));
+                Assert.False(File.Exists(secondTargetPath));
+            }
+            else
             {
-                mock = fileMover;
-                fileMover.Setup(mover => mover.RequiresVerifiedCopyMove(
-                        It.IsAny<string>(),
-                        It.IsAny<string>()))
-                    .Returns(true);
-                fileMover.Setup(mover => mover.MoveFileByVerifiedCopyAsync(
-                        It.IsAny<string>(),
-                        It.IsAny<string>(),
-                        It.IsAny<Guid>(),
-                        75,
-                        It.IsAny<int>()))
-                    .Returns<string, string, Guid, int, int>((source, destination, _, _, _) =>
-                    {
-                        if (!secondMoveSucceeds && PathsEqualForTest(source, secondSource))
-                        {
-                            return Task.FromResult(false);
-                        }
+                var result = Assert.Single(results);
+                Assert.Equal(2, result.RenamedFiles.Count);
+                Assert.Contains(result.RenamedFiles, item => item.FileId == 71 && item.RolledBack && !item.Success);
+                Assert.Contains(result.RenamedFiles, item => item.FileId == 72 && !item.Success && !item.RolledBack);
+                Assert.Equal(1, disposedLeaseCount);
 
-                        moves.Add((Path.GetFileName(source), Path.GetFileName(destination)));
-                        File.Move(source, destination);
-                        return Task.FromResult(true);
-                    });
-            });
-            db.Audiobooks.Add(new Audiobook
-            {
-                Id = 75,
-                Title = "Book",
-                BasePath = folder,
-                Files =
-                [
-                    CreateTrackedFile(751, 75, firstSource),
-                    CreateTrackedFile(752, 75, secondSource)
-                ]
-            });
-            await db.SaveChangesAsync();
+                await using var verifyDb = CreateContext(dbName);
+                var saved = await verifyDb.Audiobooks.Include(a => a.Files).SingleAsync(a => a.Id == 7);
 
-            var result = Assert.Single(await service.ExecuteRenameAsync(
-            [
-                new RenameOperation
-                {
-                    AudiobookId = 75,
-                    CurrentFolderPath = folder,
-                    CurrentFolderSemantics = ExpectedSemantics(folder),
-                    FileRenames =
-                    [
-                        new FileRenameOperation
-                        {
-                            FileId = 751,
-                            CurrentPath = firstSource,
-                            NewPath = firstTarget
-                        },
-                        new FileRenameOperation
-                        {
-                            FileId = 752,
-                            CurrentPath = secondSource,
-                            NewPath = secondTarget
-                        }
-                    ]
-                }
-            ]));
+                Assert.Equal(NormalizePath(sourceFolder), NormalizePath(saved.BasePath));
+                Assert.Contains(saved.Files!, file => file.Id == 71 && NormalizePath(file.Path) == NormalizePath(firstSourcePath));
+                Assert.Contains(saved.Files!, file => file.Id == 72 && NormalizePath(file.Path) == NormalizePath(secondSourcePath));
+                Assert.True(File.Exists(firstSourcePath));
+                Assert.True(File.Exists(secondSourcePath));
+                Assert.False(File.Exists(firstTargetPath));
+                Assert.False(File.Exists(secondTargetPath));
 
-            Assert.Equal(secondMoveSucceeds, result.Success);
-            Assert.Equal(
-                secondMoveSucceeds
-                    ? [("a.m4b", "Part 1.m4b"), ("b.m4b", "Part 2.m4b")]
-                    : [("a.m4b", "Part 1.m4b"), ("Part 1.m4b", "a.m4b")],
-                moves);
-            Assert.Equal(!secondMoveSucceeds, File.Exists(firstSource));
-            Assert.Equal(!secondMoveSucceeds, File.Exists(secondSource));
-            mock!.Verify(
-                mover => mover.MoveFilePreservingPhysicalIdentityAsync(
-                    It.IsAny<string>(),
-                    It.IsAny<string>(),
-                    It.IsAny<string>(),
-                    It.IsAny<Guid>(),
-                    It.IsAny<int>(),
-                    It.IsAny<int>()),
-                Times.Never);
+                var retry = Assert.Single(await service.ExecuteRenameAsync(operations));
+                Assert.False(retry.Success);
+                Assert.True(File.Exists(firstSourcePath));
+                Assert.True(File.Exists(secondSourcePath));
+                Assert.False(File.Exists(firstTargetPath));
+                Assert.False(File.Exists(secondTargetPath));
+                Assert.Equal(2, forwardOperationIds.Count);
+                Assert.NotEqual(forwardOperationIds[0], forwardOperationIds[1]);
+                Assert.Equal(2, disposedLeaseCount);
+            }
         }
 
         [Fact]
@@ -1182,17 +1226,12 @@ namespace Listenarr.Tests.Features.Application.Audiobooks.Renaming
                 FolderNamingPattern = "{Title}",
                 FileNamingPattern = "{Title}"
             };
-            var (service, db, _) = BuildService(settings, fileMover =>
-            {
-                fileMover.Setup(mover => mover.MoveFilePreservingPhysicalIdentityAsync(
-                        sourcePath,
-                        targetPath,
-                        It.IsAny<string>(),
-                        It.IsAny<Guid>(),
-                        It.IsAny<int>(),
-                        It.IsAny<int>()))
-                    .ThrowsAsync(new IOException(secret));
-            });
+            var verifiedCoordinator = BuildVerifiedRenameCoordinator(
+                (_, _, _, _) => throw new IOException(secret));
+            var (service, db, _) = BuildService(
+                settings,
+                verifiedFileRenameTransactionCoordinatorOverride:
+                    verifiedCoordinator);
             db.Audiobooks.Add(new Audiobook
             {
                 Id = 73,
@@ -1364,6 +1403,1174 @@ namespace Listenarr.Tests.Features.Application.Audiobooks.Renaming
             Assert.Equal(NormalizePath(targetFolder), NormalizePath(saved.BasePath));
             Assert.Equal(NormalizePath(targetPath), NormalizePath(saved.FilePath));
             Assert.Equal(NormalizePath(targetPath), NormalizePath(saved.Files!.Single().Path));
+        }
+
+        private async Task<(RenameResult Result, string SourceFolder, string TargetFolder)> RenameBookWithCompanionsAsync(
+            List<string> importBlacklist,
+            Dictionary<string, string> sourceCompanions,
+            Dictionary<string, string>? existingTargetFiles = null,
+            string[]? sourceFolderParts = null,
+            Action<Mock<IFileMover>>? configureFileMover = null,
+            CompanionPublicationProbe? probe = null,
+            IFilePublicationSourceCapability? sourceCapability = null,
+            IFilePublicationCapabilityResolver? publicationResolver = null,
+            Func<string, Audiobook>? otherBook = null,
+            Func<IAudiobookRepository, IAudiobookRepository>? decorateAudiobookRepository = null)
+        {
+            var libraryRoot = Path.Join(_tempRoot, "library");
+            var sourceFolder = Path.Join([libraryRoot, .. sourceFolderParts ?? ["Old"]]);
+            var targetFolder = Path.Join(libraryRoot, "Author", "Book");
+            Directory.CreateDirectory(sourceFolder);
+            var sourcePath = Path.Join(sourceFolder, "old-name.m4b");
+            await File.WriteAllTextAsync(sourcePath, "audio");
+            foreach (var (name, content) in sourceCompanions)
+            {
+                var companionPath = Path.Join(sourceFolder, name);
+                Directory.CreateDirectory(Path.GetDirectoryName(companionPath)!);
+                await File.WriteAllTextAsync(companionPath, content);
+            }
+
+            if (existingTargetFiles != null)
+            {
+                Directory.CreateDirectory(targetFolder);
+                foreach (var (name, content) in existingTargetFiles)
+                {
+                    await File.WriteAllTextAsync(Path.Join(targetFolder, name), content);
+                }
+            }
+
+            var settings = new ApplicationSettings
+            {
+                OutputPath = libraryRoot,
+                FolderNamingPattern = "{Author}/{Title}",
+                FileNamingPattern = "{Title}",
+                ImportBlacklistExtensions = importBlacklist
+            };
+
+            probe ??= new CompanionPublicationProbe();
+            var (service, db, _) = BuildService(
+                settings,
+                mover =>
+                {
+                    probe.Mover = mover;
+                    FakeCompanionPublication(mover, probe);
+                    configureFileMover?.Invoke(mover);
+                },
+                filePublicationSourceCapabilityOverride: sourceCapability,
+                filePublicationCapabilityResolverOverride: publicationResolver,
+                decorateAudiobookRepository: decorateAudiobookRepository);
+            db.Audiobooks.Add(new Audiobook
+            {
+                Id = 5,
+                Title = "Book",
+                Authors = new List<string> { "Author" },
+                BasePath = sourceFolder,
+                FilePath = sourcePath,
+                Files = new List<AudiobookFile> { CreateTrackedFile(51, 5, sourcePath) }
+            });
+            if (otherBook != null)
+            {
+                db.Audiobooks.Add(otherBook(sourceFolder));
+            }
+            await db.SaveChangesAsync();
+
+            var results = await service.ExecuteRenameAsync(new List<RenameOperation>
+            {
+                new()
+                {
+                    AudiobookId = 5,
+                    CurrentFolderPath = sourceFolder,
+                    CurrentFolderSemantics = ExpectedSemantics(sourceFolder),
+                    NewFolderPath = targetFolder,
+                    FileRenames = new List<FileRenameOperation>
+                    {
+                        new() { FileId = 51, CurrentPath = sourcePath, NewPath = Path.Join(targetFolder, "Book.m4b") }
+                    }
+                }
+            });
+
+            return (Assert.Single(results), sourceFolder, targetFolder);
+        }
+
+        private sealed record CompanionPublication(
+            FilePublicationPlan Plan,
+            string Source,
+            string Destination,
+            Guid OperationId,
+            FilePublicationSourceProof Proof,
+            bool IsCompanionFile,
+            int? CompanionAudiobookId);
+
+        private sealed class CompanionPublicationProbe
+        {
+            public List<CompanionPublication> Publications { get; } = [];
+            public List<string> CompletedMoves { get; } = [];
+            public Mock<IFileMover>? Mover { get; set; }
+        }
+
+        // Stands in for FileMover's verified publication: the prepare step copies the source to the
+        // destination and hands back a lease; completing the move retires the source.
+        private static void FakeCompanionPublication(Mock<IFileMover> mover, CompanionPublicationProbe probe)
+        {
+            mover.Setup(m => m.PrepareActionForRegistrationDetailedAsync(
+                    It.IsAny<FilePublicationPlan>(),
+                    It.IsAny<string>(),
+                    It.IsAny<string>(),
+                    It.IsAny<Guid>(),
+                    It.IsAny<string?>(),
+                    It.IsAny<FilePublicationSourceProof>(),
+                    It.IsAny<bool>(),
+                    It.IsAny<int?>()))
+                .Returns<FilePublicationPlan, string, string, Guid, string?, FilePublicationSourceProof, bool, int?>(
+                    (plan, source, destination, operationId, _, proof, isCompanionFile, companionAudiobookId) =>
+                    {
+                        probe.Publications.Add(new CompanionPublication(
+                            plan, source, destination, operationId, proof, isCompanionFile, companionAudiobookId));
+                        File.Copy(source, destination);
+                        var lease = new Mock<IAudiobookFileRegistrationLease>();
+                        lease.Setup(l => l.PrepareCleanupRecovery(It.IsAny<int>())).Returns(true);
+                        lease.Setup(l => l.CompletePublication()).Returns(RegistrationPublicationCompletion.Completed);
+                        return Task.FromResult(new FilePublicationPreparationResult(
+                            FilePublicationOutcome.Success,
+                            plan.RequestedAction,
+                            plan.EffectiveAction,
+                            plan.SourceDisposition,
+                            lease.Object));
+                    });
+            mover.Setup(m => m.CompletePreparedMoveAsync(
+                    It.IsAny<string>(),
+                    It.IsAny<string>(),
+                    It.IsAny<IAudiobookFileRegistrationLease>(),
+                    It.IsAny<Guid>()))
+                .Returns<string, string, IAudiobookFileRegistrationLease, Guid>((source, _, _, _) =>
+                {
+                    probe.CompletedMoves.Add(source);
+                    File.Delete(source);
+                    return Task.FromResult(true);
+                });
+        }
+
+        private static FilePublicationSourceProof ProofOf(string path)
+        {
+            var bytes = File.ReadAllBytes(path);
+            return new FilePublicationSourceProof(
+                GetPhysicalObjectIdentity(path),
+                bytes.LongLength,
+                Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)));
+        }
+
+        [Fact]
+        public async Task ExecuteRename_FolderChange_PublishesCompanionsThroughVerifiedCompanionMoves()
+        {
+            var probe = new CompanionPublicationProbe();
+            var (result, sourceFolder, targetFolder) = await RenameBookWithCompanionsAsync(
+                new List<string>(),
+                new Dictionary<string, string> { ["cover.jpg"] = "cover", ["metadata.json"] = "{}" },
+                probe: probe);
+
+            Assert.True(result.Success);
+            Assert.Equal("cover", await File.ReadAllTextAsync(Path.Join(targetFolder, "cover.jpg")));
+            Assert.Equal("{}", await File.ReadAllTextAsync(Path.Join(targetFolder, "metadata.json")));
+            Assert.False(File.Exists(Path.Join(sourceFolder, "cover.jpg")));
+            Assert.Equal(2, probe.Publications.Count);
+            var semantics = FileSystemPathSemantics.CurrentHostDefault;
+            foreach (var publication in probe.Publications)
+            {
+                Assert.True(publication.IsCompanionFile);
+                Assert.Equal(5, publication.CompanionAudiobookId);
+                Assert.Equal(FilePublicationPlan.Durable(FileAction.Move), publication.Plan);
+                Assert.Equal(
+                    FileMoveOperationIdentity.CreateForPaths(
+                        "organize-companion",
+                        5,
+                        FileAction.Move,
+                        publication.Source,
+                        semantics,
+                        publication.Proof,
+                        publication.Destination,
+                        semantics),
+                    publication.OperationId);
+            }
+
+            Assert.Equal(
+                probe.Publications.Select(p => p.Source).Order(),
+                probe.CompletedMoves.Order());
+            probe.Mover!.Verify(
+                m => m.PerformActionOn(It.IsAny<FileAction>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<Guid>()),
+                Times.Never);
+        }
+
+        [Fact]
+        public async Task ExecuteRename_FolderChange_DerivesTheCompanionOperationIdFromItsProof()
+        {
+            var probe = new CompanionPublicationProbe();
+            await RenameBookWithCompanionsAsync(
+                new List<string>(),
+                new Dictionary<string, string> { ["cover.jpg"] = "cover" },
+                probe: probe);
+
+            var publication = Assert.Single(probe.Publications);
+            Assert.Equal(
+                Convert.ToHexString(System.Security.Cryptography.SHA256.HashData("cover"u8.ToArray())),
+                publication.Proof.Sha256);
+            Assert.NotEqual(Guid.Empty, publication.OperationId);
+        }
+
+        [Fact]
+        public async Task ExecuteRename_FolderChange_KeepsTheEmptiedOldFolder()
+        {
+            var (result, sourceFolder, targetFolder) = await RenameBookWithCompanionsAsync(
+                new List<string>(),
+                new Dictionary<string, string> { ["cover.jpg"] = "cover" });
+
+            Assert.True(result.Success);
+            Assert.True(File.Exists(Path.Join(targetFolder, "cover.jpg")));
+            Assert.True(Directory.Exists(sourceFolder));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(sourceFolder));
+        }
+
+        [Fact]
+        public async Task ExecuteRename_FolderChange_KeepsOldFolderAndItsBlacklistedLeftovers()
+        {
+            var (result, sourceFolder, targetFolder) = await RenameBookWithCompanionsAsync(
+                new List<string> { ".nfo" },
+                new Dictionary<string, string> { ["cover.jpg"] = "cover", ["book.nfo"] = "nfo" });
+
+            Assert.True(result.Success);
+            Assert.True(File.Exists(Path.Join(targetFolder, "cover.jpg")));
+            Assert.False(File.Exists(Path.Join(targetFolder, "book.nfo")));
+            Assert.Equal("nfo", await File.ReadAllTextAsync(Path.Join(sourceFolder, "book.nfo")));
+        }
+
+        [Fact]
+        public async Task ExecuteRename_FolderChange_LeavesACompanionWhoseSourceCannotBeVerified()
+        {
+            var capability = new Mock<IFilePublicationSourceCapability>(MockBehavior.Strict);
+            capability.Setup(c => c.CheckAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .Returns<string, CancellationToken>((path, _) => Task.FromResult(
+                    Path.GetFileName(path) == "cover.jpg"
+                        ? FilePublicationSourceCapabilityResult.Unsupported("no stable identity")
+                        : FilePublicationSourceCapabilityResult.SupportedForProof(ProofOf(path))));
+            var probe = new CompanionPublicationProbe();
+
+            var (result, sourceFolder, targetFolder) = await RenameBookWithCompanionsAsync(
+                new List<string>(),
+                new Dictionary<string, string> { ["cover.jpg"] = "cover", ["metadata.json"] = "{}" },
+                probe: probe,
+                sourceCapability: capability.Object);
+
+            Assert.True(result.Success);
+            Assert.Equal("cover", await File.ReadAllTextAsync(Path.Join(sourceFolder, "cover.jpg")));
+            Assert.False(File.Exists(Path.Join(targetFolder, "cover.jpg")));
+            Assert.True(File.Exists(Path.Join(targetFolder, "metadata.json")));
+            Assert.Single(probe.Publications);
+        }
+
+        [Fact]
+        public async Task ExecuteRename_FolderChange_LeavesACompanionTheResolverBlocks()
+        {
+            var resolver = new Mock<IFilePublicationCapabilityResolver>(MockBehavior.Strict);
+            resolver.Setup(r => r.ResolveAsync(
+                    FileAction.Move,
+                    It.IsAny<string>(),
+                    It.IsAny<string>(),
+                    It.IsAny<FilePublicationSourceProof>(),
+                    It.IsAny<CancellationToken>(),
+                    It.IsAny<Guid?>(),
+                    CompatibilityCleanupOwner.Listenarr))
+                .ReturnsAsync(FilePublicationPlan.Blocked(FileAction.Move, "blocked", "storage refuses"));
+            var probe = new CompanionPublicationProbe();
+
+            var (result, sourceFolder, targetFolder) = await RenameBookWithCompanionsAsync(
+                new List<string>(),
+                new Dictionary<string, string> { ["cover.jpg"] = "cover" },
+                probe: probe,
+                publicationResolver: resolver.Object);
+
+            Assert.True(result.Success);
+            Assert.Equal("cover", await File.ReadAllTextAsync(Path.Join(sourceFolder, "cover.jpg")));
+            Assert.False(File.Exists(Path.Join(targetFolder, "cover.jpg")));
+            Assert.Empty(probe.Publications);
+        }
+
+        [Fact]
+        public async Task ExecuteRename_FolderChange_AdditiveCompanionPublicationKeepsTheSource()
+        {
+            var resolver = new Mock<IFilePublicationCapabilityResolver>(MockBehavior.Strict);
+            resolver.Setup(r => r.ResolveAsync(
+                    FileAction.Move,
+                    It.IsAny<string>(),
+                    It.IsAny<string>(),
+                    It.IsAny<FilePublicationSourceProof>(),
+                    It.IsAny<CancellationToken>(),
+                    It.IsAny<Guid?>(),
+                    CompatibilityCleanupOwner.Listenarr))
+                .ReturnsAsync(FilePublicationPlan.Additive(FileAction.Move));
+            var probe = new CompanionPublicationProbe();
+
+            var (result, sourceFolder, targetFolder) = await RenameBookWithCompanionsAsync(
+                new List<string>(),
+                new Dictionary<string, string> { ["cover.jpg"] = "cover" },
+                probe: probe,
+                publicationResolver: resolver.Object);
+
+            Assert.True(result.Success);
+            Assert.Equal("cover", await File.ReadAllTextAsync(Path.Join(targetFolder, "cover.jpg")));
+            Assert.Equal("cover", await File.ReadAllTextAsync(Path.Join(sourceFolder, "cover.jpg")));
+            Assert.Equal(FileAction.Copy, Assert.Single(probe.Publications).Plan.EffectiveAction);
+            Assert.Empty(probe.CompletedMoves);
+        }
+
+        [Fact]
+        public async Task ExecuteRename_FolderChange_LeavesACompanionWhosePublicationFails()
+        {
+            var (result, sourceFolder, targetFolder) = await RenameBookWithCompanionsAsync(
+                new List<string>(),
+                new Dictionary<string, string> { ["cover.jpg"] = "cover" },
+                configureFileMover: mover => mover
+                    .Setup(m => m.PrepareActionForRegistrationDetailedAsync(
+                        It.IsAny<FilePublicationPlan>(),
+                        It.IsAny<string>(),
+                        It.IsAny<string>(),
+                        It.IsAny<Guid>(),
+                        It.IsAny<string?>(),
+                        It.IsAny<FilePublicationSourceProof>(),
+                        It.IsAny<bool>(),
+                        It.IsAny<int?>()))
+                    .ReturnsAsync(new FilePublicationPreparationResult(
+                        FilePublicationOutcome.Failed,
+                        FileAction.Move,
+                        FileAction.Move,
+                        FilePublicationSourceDisposition.Unchanged)));
+
+            Assert.True(result.Success);
+            Assert.Equal("cover", await File.ReadAllTextAsync(Path.Join(sourceFolder, "cover.jpg")));
+            Assert.False(File.Exists(Path.Join(targetFolder, "cover.jpg")));
+        }
+
+        [Fact]
+        public async Task ExecuteRename_FolderChange_KeepsOldFolderWhenANonBlacklistedFileRemains()
+        {
+            var (result, sourceFolder, targetFolder) = await RenameBookWithCompanionsAsync(
+                new List<string> { ".nfo" },
+                new Dictionary<string, string> { ["cover.jpg"] = "old cover", ["book.nfo"] = "nfo" },
+                new Dictionary<string, string> { ["cover.jpg"] = "kept cover" });
+
+            Assert.True(result.Success);
+            Assert.Equal("kept cover", await File.ReadAllTextAsync(Path.Join(targetFolder, "cover.jpg")));
+            Assert.True(File.Exists(Path.Join(sourceFolder, "cover.jpg")));
+            Assert.True(File.Exists(Path.Join(sourceFolder, "book.nfo")));
+        }
+
+        [Fact]
+        public async Task ExecuteRename_FolderChange_LeavesCompanionsWhenAnotherBooksAudioStaysInOldFolder()
+        {
+            var (result, sourceFolder, targetFolder) = await RenameBookWithCompanionsAsync(
+                new List<string>(),
+                new Dictionary<string, string> { ["other-book.mp3"] = "other audio", ["cover.jpg"] = "other cover" });
+
+            Assert.True(result.Success);
+            Assert.True(File.Exists(Path.Join(targetFolder, "Book.m4b")));
+            Assert.Equal("other cover", await File.ReadAllTextAsync(Path.Join(sourceFolder, "cover.jpg")));
+            Assert.False(File.Exists(Path.Join(targetFolder, "cover.jpg")));
+            Assert.True(File.Exists(Path.Join(sourceFolder, "other-book.mp3")));
+        }
+
+        [Theory]
+        [InlineData("other.mp4")]
+        [InlineData("CD9/stray.mp3")]
+        [InlineData("Other/other.mp4")]
+        public async Task ExecuteRename_FolderChange_LeavesCompanionsWhenPossibleAudioStaysInOldFolder(string leftover)
+        {
+            var (result, sourceFolder, targetFolder) = await RenameBookWithCompanionsAsync(
+                new List<string>(),
+                new Dictionary<string, string> { [leftover] = "other audio", ["cover.jpg"] = "other cover" });
+
+            Assert.True(result.Success);
+            Assert.True(File.Exists(Path.Join(targetFolder, "Book.m4b")));
+            Assert.Equal("other cover", await File.ReadAllTextAsync(Path.Join(sourceFolder, "cover.jpg")));
+            Assert.Equal("other audio", await File.ReadAllTextAsync(Path.Join(sourceFolder, leftover)));
+            Assert.False(File.Exists(Path.Join(targetFolder, "cover.jpg")));
+            Assert.False(File.Exists(Path.Join(targetFolder, Path.GetFileName(leftover))));
+        }
+
+        public static TheoryData<string> OtherBookReferencesInsideOldFolder => new()
+        {
+            "base path below",
+            "tracked file below",
+            "legacy file below",
+            "base path above",
+            "unresolvable tracked file"
+        };
+
+        [Theory]
+        [MemberData(nameof(OtherBookReferencesInsideOldFolder))]
+        public async Task ExecuteRename_FolderChange_LeavesCompanionsWhenAnotherBookReferencesTheOldFolder(string reference)
+        {
+            // The other book's audio is absent from disk: only its database references show that the
+            // old folder is shared.
+            var (result, sourceFolder, targetFolder) = await RenameBookWithCompanionsAsync(
+                new List<string>(),
+                new Dictionary<string, string> { ["cover.jpg"] = "shared cover" },
+                otherBook: sourceFolder => OtherBook(reference, sourceFolder));
+
+            Assert.True(result.Success);
+            Assert.True(File.Exists(Path.Join(targetFolder, "Book.m4b")));
+            Assert.Equal("shared cover", await File.ReadAllTextAsync(Path.Join(sourceFolder, "cover.jpg")));
+            Assert.False(File.Exists(Path.Join(targetFolder, "cover.jpg")));
+        }
+
+        private static Audiobook OtherBook(string reference, string sourceFolder)
+        {
+            var below = Path.Join(sourceFolder, "Other");
+            var otherFile = Path.Join(below, "other.m4b");
+            var book = new Audiobook { Id = 6, Title = "Other", Authors = new List<string> { "Someone" } };
+            switch (reference)
+            {
+                case "base path below":
+                    book.BasePath = below;
+                    break;
+                case "tracked file below":
+                    book.BasePath = Path.Join(Path.GetDirectoryName(sourceFolder)!, "Elsewhere");
+                    book.Files = new List<AudiobookFile> { OtherTrackedFile(otherFile) };
+                    break;
+                case "legacy file below":
+                    book.FilePath = otherFile;
+                    break;
+                case "base path above":
+                    book.BasePath = Path.GetDirectoryName(sourceFolder);
+                    break;
+                case "unresolvable tracked file":
+                    book.Files = new List<AudiobookFile> { OtherTrackedFile("relative/other.m4b") };
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(reference), reference, null);
+            }
+
+            return book;
+        }
+
+        private static AudiobookFile OtherTrackedFile(string storedPath) =>
+            new() { Id = 61, AudiobookId = 6, Path = storedPath, Format = "m4b" };
+
+        [Fact]
+        public async Task ExecuteRename_FolderChange_OwnershipLookupFailureKeepsTheCommittedOrganizeResult()
+        {
+            // The companion step runs after the audio move and its database update committed: a
+            // failing ownership query must leave the companions in place, not hide that result.
+            var (result, sourceFolder, targetFolder) = await RenameBookWithCompanionsAsync(
+                new List<string>(),
+                new Dictionary<string, string> { ["cover.jpg"] = "cover" },
+                decorateAudiobookRepository: repository => FailingCallProxy<IAudiobookRepository>.Create(
+                    repository,
+                    nameof(IAudiobookRepository.GetOtherPathReferenceSnapshotsAsync),
+                    new InvalidOperationException("database unavailable")));
+
+            Assert.True(result.Success);
+            Assert.Null(result.Error);
+            var renamed = Assert.Single(result.RenamedFiles);
+            Assert.True(renamed.Success);
+            Assert.True(File.Exists(Path.Join(targetFolder, "Book.m4b")));
+            Assert.Equal("cover", await File.ReadAllTextAsync(Path.Join(sourceFolder, "cover.jpg")));
+            Assert.False(File.Exists(Path.Join(targetFolder, "cover.jpg")));
+        }
+
+        [Fact]
+        public async Task ExecuteRename_FolderChange_AnotherBookInASiblingFolderDoesNotHoldBackCompanions()
+        {
+            var (result, sourceFolder, targetFolder) = await RenameBookWithCompanionsAsync(
+                new List<string>(),
+                new Dictionary<string, string> { ["cover.jpg"] = "cover" },
+                otherBook: sourceFolder =>
+                {
+                    var sibling = Path.Join(Path.GetDirectoryName(sourceFolder)!, "Sibling");
+                    return new Audiobook
+                    {
+                        Id = 6,
+                        Title = "Sibling",
+                        Authors = new List<string> { "Someone" },
+                        BasePath = sibling,
+                        FilePath = Path.Join(sibling, "sibling.m4b"),
+                        Files = new List<AudiobookFile> { OtherTrackedFile(Path.Join(sibling, "sibling.m4b")) }
+                    };
+                });
+
+            Assert.True(result.Success);
+            Assert.Equal("cover", await File.ReadAllTextAsync(Path.Join(targetFolder, "cover.jpg")));
+            Assert.False(File.Exists(Path.Join(sourceFolder, "cover.jpg")));
+        }
+
+        [Fact]
+        public async Task ExecuteRename_FolderChange_LeavesABlacklistedDotfileInTheOldFolder()
+        {
+            var (result, sourceFolder, targetFolder) = await RenameBookWithCompanionsAsync(
+                new List<string> { ".nfo" },
+                new Dictionary<string, string> { ["cover.jpg"] = "cover", [".private.nfo"] = "private" });
+
+            Assert.True(result.Success);
+            Assert.Equal("cover", await File.ReadAllTextAsync(Path.Join(targetFolder, "cover.jpg")));
+            Assert.Equal("private", await File.ReadAllTextAsync(Path.Join(sourceFolder, ".private.nfo")));
+            Assert.False(File.Exists(Path.Join(targetFolder, ".private.nfo")));
+        }
+
+        [Fact]
+        public async Task ExecuteRename_FolderChange_NeverTakesCompanionsFromTheLibraryRoot()
+        {
+            var (result, sourceFolder, targetFolder) = await RenameBookWithCompanionsAsync(
+                new List<string>(),
+                new Dictionary<string, string> { ["cover.jpg"] = "root cover" },
+                sourceFolderParts: []);
+
+            Assert.True(result.Success);
+            Assert.True(File.Exists(Path.Join(targetFolder, "Book.m4b")));
+            Assert.Equal("root cover", await File.ReadAllTextAsync(Path.Join(sourceFolder, "cover.jpg")));
+            Assert.False(File.Exists(Path.Join(targetFolder, "cover.jpg")));
+        }
+
+        [Fact]
+        public async Task ExecuteRename_FolderChange_LeavesCompanionsWhenTheNewFolderIsInsideTheOldOne()
+        {
+            var (result, sourceFolder, targetFolder) = await RenameBookWithCompanionsAsync(
+                new List<string>(),
+                new Dictionary<string, string> { ["author.jpg"] = "author portrait" },
+                sourceFolderParts: ["Author"]);
+
+            Assert.True(result.Success);
+            Assert.True(File.Exists(Path.Join(targetFolder, "Book.m4b")));
+            Assert.Equal("author portrait", await File.ReadAllTextAsync(Path.Join(sourceFolder, "author.jpg")));
+            Assert.False(File.Exists(Path.Join(targetFolder, "author.jpg")));
+        }
+
+        [Fact]
+        public async Task ExecuteRename_FolderChange_LeavesHiddenFilesAndKeepsTheOldFolder()
+        {
+            var (result, sourceFolder, targetFolder) = await RenameBookWithCompanionsAsync(
+                new List<string>(),
+                new Dictionary<string, string> { ["cover.jpg"] = "cover", [".DS_Store"] = "finder" });
+
+            Assert.True(result.Success);
+            Assert.Equal("cover", await File.ReadAllTextAsync(Path.Join(targetFolder, "cover.jpg")));
+            Assert.False(File.Exists(Path.Join(targetFolder, ".DS_Store")));
+            Assert.Equal("finder", await File.ReadAllTextAsync(Path.Join(sourceFolder, ".DS_Store")));
+        }
+
+        [Fact]
+        public async Task ExecuteRename_FolderChange_KeepsOldFolderAndItsSubdirectoryUntouched()
+        {
+            var (result, sourceFolder, targetFolder) = await RenameBookWithCompanionsAsync(
+                new List<string>(),
+                new Dictionary<string, string> { ["cover.jpg"] = "cover", [Path.Join("extras", "map.pdf")] = "map" });
+
+            Assert.True(result.Success);
+            Assert.Equal("cover", await File.ReadAllTextAsync(Path.Join(targetFolder, "cover.jpg")));
+            Assert.Equal("map", await File.ReadAllTextAsync(Path.Join(sourceFolder, "extras", "map.pdf")));
+            Assert.False(Directory.Exists(Path.Join(targetFolder, "extras")));
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task ExecuteRename_FolderChange_CompanionMoveThatCannotCompleteKeepsOrganizeSuccessful(bool moverThrows)
+        {
+            var (result, sourceFolder, targetFolder) = await RenameBookWithCompanionsAsync(
+                new List<string>(),
+                new Dictionary<string, string> { ["cover.jpg"] = "cover" },
+                configureFileMover: mover => mover
+                    .Setup(m => m.CompletePreparedMoveAsync(
+                        It.IsAny<string>(),
+                        It.IsAny<string>(),
+                        It.IsAny<IAudiobookFileRegistrationLease>(),
+                        It.IsAny<Guid>()))
+                    .Returns(() => moverThrows
+                        ? Task.FromException<bool>(new IOException("disk gone"))
+                        : Task.FromResult(false)));
+
+            Assert.True(result.Success);
+            Assert.True(File.Exists(Path.Join(targetFolder, "Book.m4b")));
+            Assert.Equal("cover", await File.ReadAllTextAsync(Path.Join(sourceFolder, "cover.jpg")));
+        }
+
+        [Fact]
+        public async Task ExecuteRename_FolderChange_NeverOverwritesExistingCompanion()
+        {
+            var (result, sourceFolder, targetFolder) = await RenameBookWithCompanionsAsync(
+                new List<string>(),
+                new Dictionary<string, string> { ["cover.jpg"] = "old cover" },
+                new Dictionary<string, string> { ["cover.jpg"] = "kept cover" });
+
+            Assert.True(result.Success);
+            Assert.Equal("kept cover", await File.ReadAllTextAsync(Path.Join(targetFolder, "cover.jpg")));
+            Assert.Equal("old cover", await File.ReadAllTextAsync(Path.Join(sourceFolder, "cover.jpg")));
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task ExecuteRename_ContentOnlySource_UsesVerifiedProtocolAndReportsSourceRetention(
+            bool sourceRetained)
+        {
+            var libraryRoot = Path.Join(_tempRoot, "verified-organize-success");
+            var sourceFolder = Path.Join(libraryRoot, "Old");
+            var targetFolder = Path.Join(libraryRoot, "Author", "Book");
+            var sourcePath = Path.Join(sourceFolder, "old-name.m4b");
+            var targetPath = Path.Join(targetFolder, "Book.m4b");
+            Directory.CreateDirectory(sourceFolder);
+            await File.WriteAllTextAsync(sourcePath, "verified-audio");
+
+            var capability = BuildContentOnlySourceCapability();
+            var coordinator = new Mock<IVerifiedFileRenameTransactionCoordinator>(
+                MockBehavior.Strict);
+            VerifiedFileRenameBatchManifest? capturedManifest = null;
+            coordinator.Setup(candidate => candidate.PrepareAsync(
+                    sourcePath,
+                    targetPath,
+                    It.IsAny<Guid>(),
+                    It.IsAny<Guid>(),
+                    It.IsAny<VerifiedFileRenameBatchManifest>(),
+                    40,
+                    401,
+                    It.IsAny<FilePublicationSourceProof>(),
+                    It.IsAny<CancellationToken>()))
+                .Returns<string, string, Guid, Guid, VerifiedFileRenameBatchManifest, int, int, FilePublicationSourceProof, CancellationToken>(
+                    async (_, _, operationId, _, manifest, _, _, proof, _) =>
+                    {
+                        capturedManifest = manifest;
+                        Directory.CreateDirectory(targetFolder);
+                        File.Copy(sourcePath, targetPath, overwrite: false);
+                        return new VerifiedFileRenamePreparationResult(
+                            true,
+                            new TestVerifiedRenameLease(
+                                operationId,
+                                rollBack: () =>
+                                {
+                                    File.Delete(targetPath);
+                                    return true;
+                                },
+                                complete: () =>
+                                {
+                                    if (!sourceRetained)
+                                    {
+                                        File.Delete(sourcePath);
+                                    }
+                                    return sourceRetained
+                                        ? VerifiedFileRenameRetirementOutcome.SourceRetained
+                                        : VerifiedFileRenameRetirementOutcome.Completed;
+                                }));
+                    });
+
+            var (service, db, dbName) = BuildService(
+                new ApplicationSettings
+                {
+                    OutputPath = libraryRoot,
+                    FolderNamingPattern = "{Author}/{Title}",
+                    FileNamingPattern = "{Title}"
+                },
+                filePublicationSourceCapabilityOverride: capability,
+                verifiedFileRenameTransactionCoordinatorOverride: coordinator.Object);
+            db.Audiobooks.Add(new Audiobook
+            {
+                Id = 40,
+                Title = "Book",
+                Authors = ["Author"],
+                BasePath = sourceFolder,
+                FilePath = sourcePath,
+                Files = [CreateTrackedFile(401, 40, sourcePath)]
+            });
+            await db.SaveChangesAsync();
+
+            var result = Assert.Single(await service.ExecuteRenameAsync(
+            [
+                new RenameOperation
+                {
+                    AudiobookId = 40,
+                    CurrentFolderPath = sourceFolder,
+                    CurrentFolderSemantics = ExpectedSemantics(sourceFolder),
+                    NewFolderPath = targetFolder,
+                    FileRenames =
+                    [
+                        new FileRenameOperation
+                        {
+                            FileId = 401,
+                            CurrentPath = sourcePath,
+                            NewPath = targetPath
+                        }
+                    ]
+                }
+            ]));
+
+            Assert.True(result.Success, result.Error);
+            Assert.Equal(sourceRetained, File.Exists(sourcePath));
+            Assert.Equal(sourceRetained, Assert.Single(result.RenamedFiles).SourceRetained);
+            Assert.True(File.Exists(targetPath));
+            Assert.True(capturedManifest.HasValue);
+            Assert.Equal(1, capturedManifest.Value.ExpectedMemberCount);
+            await using var verifyDb = CreateContext(dbName);
+            var saved = await verifyDb.Audiobooks
+                .Include(candidate => candidate.Files)
+                .SingleAsync(candidate => candidate.Id == 40);
+            var savedFile = Assert.Single(saved.Files!);
+            Assert.Equal(NormalizePath(targetFolder), NormalizePath(saved.BasePath));
+            Assert.Equal(NormalizePath(targetPath), NormalizePath(savedFile.Path));
+            Assert.Null(savedFile.PhysicalObjectIdentity);
+            coordinator.VerifyAll();
+        }
+
+        [Fact]
+        public async Task ExecuteRename_DurableLiveProofWithPersistedWeakIdentity_UsesVerifiedProtocol()
+        {
+            const string legacyWeakIdentity =
+                "linux:00000008:00000001:0000000000000001:0000000000000001:00000001";
+            Assert.True(PhysicalObjectIdentitySafety.IsKnownWeak(legacyWeakIdentity));
+
+            var libraryRoot = Path.Join(_tempRoot, "verified-organize-legacy-weak");
+            var sourceFolder = Path.Join(libraryRoot, "Old");
+            var targetFolder = Path.Join(libraryRoot, "Author", "Book");
+            var sourcePath = Path.Join(sourceFolder, "old-name.m4b");
+            var targetPath = Path.Join(targetFolder, "Book.m4b");
+            Directory.CreateDirectory(sourceFolder);
+            await File.WriteAllTextAsync(sourcePath, "legacy-weak-audio");
+
+            var coordinator = new Mock<IVerifiedFileRenameTransactionCoordinator>(MockBehavior.Strict);
+            coordinator.Setup(candidate => candidate.PrepareAsync(
+                    sourcePath,
+                    targetPath,
+                    It.IsAny<Guid>(),
+                    It.IsAny<Guid>(),
+                    It.IsAny<VerifiedFileRenameBatchManifest>(),
+                    45,
+                    451,
+                    It.Is<FilePublicationSourceProof>(proof => proof.HasDurablePhysicalObjectIdentity),
+                    It.IsAny<CancellationToken>()))
+                .Returns<string, string, Guid, Guid, VerifiedFileRenameBatchManifest, int, int, FilePublicationSourceProof, CancellationToken>(
+                    (_, _, operationId, _, _, _, _, _, _) =>
+                    {
+                        Directory.CreateDirectory(targetFolder);
+                        File.Copy(sourcePath, targetPath, overwrite: false);
+                        return Task.FromResult(new VerifiedFileRenamePreparationResult(
+                            true,
+                            new TestVerifiedRenameLease(
+                                operationId,
+                                rollBack: () =>
+                                {
+                                    File.Delete(targetPath);
+                                    return true;
+                                },
+                                complete: () =>
+                                {
+                                    File.Delete(sourcePath);
+                                    return VerifiedFileRenameRetirementOutcome.Completed;
+                                })));
+                    });
+
+            var (service, db, dbName) = BuildService(
+                new ApplicationSettings
+                {
+                    OutputPath = libraryRoot,
+                    FolderNamingPattern = "{Author}/{Title}",
+                    FileNamingPattern = "{Title}"
+                },
+                verifiedFileRenameTransactionCoordinatorOverride: coordinator.Object);
+            var trackedFile = CreateTrackedFile(451, 45, sourcePath);
+            trackedFile.ApplyPhysicalObjectIdentity(legacyWeakIdentity, DateTime.UtcNow);
+            db.Audiobooks.Add(new Audiobook
+            {
+                Id = 45,
+                Title = "Book",
+                Authors = ["Author"],
+                BasePath = sourceFolder,
+                FilePath = sourcePath,
+                Files = [trackedFile]
+            });
+            await db.SaveChangesAsync();
+
+            var result = Assert.Single(await service.ExecuteRenameAsync(
+            [
+                new RenameOperation
+                {
+                    AudiobookId = 45,
+                    CurrentFolderPath = sourceFolder,
+                    CurrentFolderSemantics = ExpectedSemantics(sourceFolder),
+                    NewFolderPath = targetFolder,
+                    FileRenames =
+                    [
+                        new FileRenameOperation
+                        {
+                            FileId = 451,
+                            CurrentPath = sourcePath,
+                            NewPath = targetPath
+                        }
+                    ]
+                }
+            ]));
+
+            Assert.True(result.Success, result.Error);
+            Assert.False(File.Exists(sourcePath));
+            Assert.True(File.Exists(targetPath));
+            await using var verifyDb = CreateContext(dbName);
+            var saved = await verifyDb.Audiobooks
+                .Include(candidate => candidate.Files)
+                .SingleAsync(candidate => candidate.Id == 45);
+            Assert.Null(Assert.Single(saved.Files!).PhysicalObjectIdentity);
+            coordinator.VerifyAll();
+        }
+        [Fact]
+        public async Task ExecuteRename_VerifiedRetirementNeedsAttention_ReportsFailureAfterOwnerCommit()
+        {
+            var libraryRoot = Path.Join(_tempRoot, "verified-organize-attention");
+            var sourceFolder = Path.Join(libraryRoot, "Old");
+            var targetFolder = Path.Join(libraryRoot, "New");
+            var sourcePath = Path.Join(sourceFolder, "old-name.m4b");
+            var targetPath = Path.Join(targetFolder, "new-name.m4b");
+            Directory.CreateDirectory(sourceFolder);
+            await File.WriteAllTextAsync(sourcePath, "verified-attention-audio");
+
+            var coordinator = new Mock<IVerifiedFileRenameTransactionCoordinator>(
+                MockBehavior.Strict);
+            coordinator.Setup(candidate => candidate.PrepareAsync(
+                    sourcePath,
+                    targetPath,
+                    It.IsAny<Guid>(),
+                    It.IsAny<Guid>(),
+                    It.IsAny<VerifiedFileRenameBatchManifest>(),
+                    42,
+                    421,
+                    It.IsAny<FilePublicationSourceProof>(),
+                    It.IsAny<CancellationToken>()))
+                .Returns<string, string, Guid, Guid, VerifiedFileRenameBatchManifest, int, int, FilePublicationSourceProof, CancellationToken>(
+                    (_, _, operationId, _, _, _, _, _, _) =>
+                    {
+                        Directory.CreateDirectory(targetFolder);
+                        File.Copy(sourcePath, targetPath, overwrite: false);
+                        return Task.FromResult(new VerifiedFileRenamePreparationResult(
+                            true,
+                            new TestVerifiedRenameLease(
+                                operationId,
+                                rollBack: () =>
+                                {
+                                    File.Delete(targetPath);
+                                    return true;
+                                },
+                                complete: () =>
+                                    VerifiedFileRenameRetirementOutcome.NeedsAttention)));
+                    });
+
+            var (service, db, dbName) = BuildService(
+                new ApplicationSettings
+                {
+                    OutputPath = libraryRoot,
+                    FolderNamingPattern = "{Title}",
+                    FileNamingPattern = "{Title}"
+                },
+                filePublicationSourceCapabilityOverride: BuildContentOnlySourceCapability(),
+                verifiedFileRenameTransactionCoordinatorOverride: coordinator.Object);
+            db.Audiobooks.Add(new Audiobook
+            {
+                Id = 42,
+                Title = "Book",
+                BasePath = sourceFolder,
+                FilePath = sourcePath,
+                Files = [CreateTrackedFile(421, 42, sourcePath)]
+            });
+            await db.SaveChangesAsync();
+
+            var result = Assert.Single(await service.ExecuteRenameAsync(
+            [
+                new RenameOperation
+                {
+                    AudiobookId = 42,
+                    CurrentFolderPath = sourceFolder,
+                    CurrentFolderSemantics = ExpectedSemantics(sourceFolder),
+                    NewFolderPath = targetFolder,
+                    FileRenames =
+                    [
+                        new FileRenameOperation
+                        {
+                            FileId = 421,
+                            CurrentPath = sourcePath,
+                            NewPath = targetPath
+                        }
+                    ]
+                }
+            ]));
+
+            Assert.False(result.Success);
+            Assert.Contains("requires repair", result.Error, StringComparison.OrdinalIgnoreCase);
+            var fileResult = Assert.Single(result.RenamedFiles);
+            Assert.False(fileResult.Success);
+            Assert.Contains("requires repair", fileResult.Error, StringComparison.OrdinalIgnoreCase);
+            Assert.True(File.Exists(sourcePath));
+            Assert.True(File.Exists(targetPath));
+
+            await using var verifyDb = CreateContext(dbName);
+            var saved = await verifyDb.Audiobooks
+                .Include(candidate => candidate.Files)
+                .SingleAsync(candidate => candidate.Id == 42);
+            Assert.Equal(NormalizePath(targetPath), NormalizePath(saved.Files!.Single().Path));
+            coordinator.VerifyAll();
+        }
+
+        [Fact]
+        public async Task ExecuteRename_VerifiedRetirementNeedsAttention_StopsLaterSourceRetirement()
+        {
+            var libraryRoot = Path.Join(_tempRoot, "verified-organize-attention-batch");
+            var sourceFolder = Path.Join(libraryRoot, "Old");
+            var targetFolder = Path.Join(libraryRoot, "New");
+            var firstSource = Path.Join(sourceFolder, "first.m4b");
+            var secondSource = Path.Join(sourceFolder, "second.m4b");
+            var firstTarget = Path.Join(targetFolder, "first-new.m4b");
+            var secondTarget = Path.Join(targetFolder, "second-new.m4b");
+            Directory.CreateDirectory(sourceFolder);
+            await File.WriteAllTextAsync(firstSource, "first-attention-audio");
+            await File.WriteAllTextAsync(secondSource, "second-attention-audio");
+
+            var secondRetirementCalled = false;
+            var secondDisposed = false;
+            var coordinator = new Mock<IVerifiedFileRenameTransactionCoordinator>(
+                MockBehavior.Strict);
+            coordinator.Setup(candidate => candidate.PrepareAsync(
+                    firstSource,
+                    firstTarget,
+                    It.IsAny<Guid>(),
+                    It.IsAny<Guid>(),
+                    It.IsAny<VerifiedFileRenameBatchManifest>(),
+                    43,
+                    431,
+                    It.IsAny<FilePublicationSourceProof>(),
+                    It.IsAny<CancellationToken>()))
+                .Returns<string, string, Guid, Guid, VerifiedFileRenameBatchManifest, int, int, FilePublicationSourceProof, CancellationToken>(
+                    (_, _, operationId, _, manifest, _, _, _, _) =>
+                    {
+                        Assert.Equal(2, manifest.ExpectedMemberCount);
+                        Directory.CreateDirectory(targetFolder);
+                        File.Copy(firstSource, firstTarget, overwrite: false);
+                        return Task.FromResult(new VerifiedFileRenamePreparationResult(
+                            true,
+                            new TestVerifiedRenameLease(
+                                operationId,
+                                rollBack: () => true,
+                                complete: () =>
+                                    VerifiedFileRenameRetirementOutcome.NeedsAttention)));
+                    });
+            coordinator.Setup(candidate => candidate.PrepareAsync(
+                    secondSource,
+                    secondTarget,
+                    It.IsAny<Guid>(),
+                    It.IsAny<Guid>(),
+                    It.IsAny<VerifiedFileRenameBatchManifest>(),
+                    43,
+                    432,
+                    It.IsAny<FilePublicationSourceProof>(),
+                    It.IsAny<CancellationToken>()))
+                .Returns<string, string, Guid, Guid, VerifiedFileRenameBatchManifest, int, int, FilePublicationSourceProof, CancellationToken>(
+                    (_, _, operationId, _, manifest, _, _, _, _) =>
+                    {
+                        Assert.Equal(2, manifest.ExpectedMemberCount);
+                        Directory.CreateDirectory(targetFolder);
+                        File.Copy(secondSource, secondTarget, overwrite: false);
+                        return Task.FromResult(new VerifiedFileRenamePreparationResult(
+                            true,
+                            new TestVerifiedRenameLease(
+                                operationId,
+                                rollBack: () => true,
+                                complete: () =>
+                                {
+                                    secondRetirementCalled = true;
+                                    File.Delete(secondSource);
+                                    return VerifiedFileRenameRetirementOutcome.Completed;
+                                },
+                                dispose: () => secondDisposed = true)));
+                    });
+
+            var (service, db, _) = BuildService(
+                new ApplicationSettings
+                {
+                    OutputPath = libraryRoot,
+                    FolderNamingPattern = "{Title}",
+                    FileNamingPattern = "{Title}"
+                },
+                filePublicationSourceCapabilityOverride: BuildContentOnlySourceCapability(),
+                verifiedFileRenameTransactionCoordinatorOverride: coordinator.Object);
+            db.Audiobooks.Add(new Audiobook
+            {
+                Id = 43,
+                Title = "Book",
+                BasePath = sourceFolder,
+                Files =
+                [
+                    CreateTrackedFile(431, 43, firstSource),
+                    CreateTrackedFile(432, 43, secondSource)
+                ]
+            });
+            await db.SaveChangesAsync();
+
+            var result = Assert.Single(await service.ExecuteRenameAsync(
+            [
+                new RenameOperation
+                {
+                    AudiobookId = 43,
+                    CurrentFolderPath = sourceFolder,
+                    CurrentFolderSemantics = ExpectedSemantics(sourceFolder),
+                    NewFolderPath = targetFolder,
+                    FileRenames =
+                    [
+                        new FileRenameOperation
+                        {
+                            FileId = 431,
+                            CurrentPath = firstSource,
+                            NewPath = firstTarget
+                        },
+                        new FileRenameOperation
+                        {
+                            FileId = 432,
+                            CurrentPath = secondSource,
+                            NewPath = secondTarget
+                        }
+                    ]
+                }
+            ]));
+
+            Assert.False(result.Success);
+            Assert.False(secondRetirementCalled);
+            Assert.True(secondDisposed);
+            Assert.True(File.Exists(firstSource));
+            Assert.True(File.Exists(secondSource));
+            Assert.True(File.Exists(firstTarget));
+            Assert.True(File.Exists(secondTarget));
+            coordinator.VerifyAll();
+        }
+
+        [Fact]
+        public async Task ExecuteRename_VerifiedBatchLaterMemberFails_RollsBackPublishedMembers()
+        {
+            var libraryRoot = Path.Join(_tempRoot, "verified-organize-rollback");
+            var sourceFolder = Path.Join(libraryRoot, "Old");
+            var targetFolder = Path.Join(libraryRoot, "New");
+            var firstSource = Path.Join(sourceFolder, "first.m4b");
+            var secondSource = Path.Join(sourceFolder, "second.m4b");
+            var firstTarget = Path.Join(targetFolder, "first.m4b");
+            var secondTarget = Path.Join(targetFolder, "second.m4b");
+            Directory.CreateDirectory(sourceFolder);
+            await File.WriteAllTextAsync(firstSource, "first-audio");
+            await File.WriteAllTextAsync(secondSource, "second-audio");
+
+            var capability = BuildContentOnlySourceCapability();
+            var coordinator = new Mock<IVerifiedFileRenameTransactionCoordinator>(
+                MockBehavior.Strict);
+            Guid? batchId = null;
+            coordinator.Setup(candidate => candidate.PrepareAsync(
+                    firstSource,
+                    firstTarget,
+                    It.IsAny<Guid>(),
+                    It.IsAny<Guid>(),
+                    It.IsAny<VerifiedFileRenameBatchManifest>(),
+                    41,
+                    411,
+                    It.IsAny<FilePublicationSourceProof>(),
+                    It.IsAny<CancellationToken>()))
+                .Returns<string, string, Guid, Guid, VerifiedFileRenameBatchManifest, int, int, FilePublicationSourceProof, CancellationToken>(
+                    (_, _, operationId, currentBatchId, manifest, _, _, _, _) =>
+                    {
+                        batchId = currentBatchId;
+                        Assert.Equal(2, manifest.ExpectedMemberCount);
+                        Directory.CreateDirectory(targetFolder);
+                        File.Copy(firstSource, firstTarget, overwrite: false);
+                        return Task.FromResult(new VerifiedFileRenamePreparationResult(
+                            true,
+                            new TestVerifiedRenameLease(
+                                operationId,
+                                rollBack: () =>
+                                {
+                                    File.Delete(firstTarget);
+                                    return true;
+                                },
+                                complete: () => throw new InvalidOperationException(
+                                    "Source retirement must not run after batch rollback."))));
+                    });
+            coordinator.Setup(candidate => candidate.PrepareAsync(
+                    secondSource,
+                    secondTarget,
+                    It.IsAny<Guid>(),
+                    It.IsAny<Guid>(),
+                    It.IsAny<VerifiedFileRenameBatchManifest>(),
+                    41,
+                    412,
+                    It.IsAny<FilePublicationSourceProof>(),
+                    It.IsAny<CancellationToken>()))
+                .Returns<string, string, Guid, Guid, VerifiedFileRenameBatchManifest, int, int, FilePublicationSourceProof, CancellationToken>(
+                    (_, _, _, currentBatchId, manifest, _, _, _, _) =>
+                    {
+                        Assert.Equal(batchId, currentBatchId);
+                        Assert.Equal(2, manifest.ExpectedMemberCount);
+                        return Task.FromResult(new VerifiedFileRenamePreparationResult(
+                            false,
+                            Error: "Injected second verified member failure."));
+                    });
+
+            var (service, db, dbName) = BuildService(
+                new ApplicationSettings
+                {
+                    OutputPath = libraryRoot,
+                    FolderNamingPattern = "{Title}",
+                    FileNamingPattern = "{Title}"
+                },
+                filePublicationSourceCapabilityOverride: capability,
+                verifiedFileRenameTransactionCoordinatorOverride: coordinator.Object);
+            db.Audiobooks.Add(new Audiobook
+            {
+                Id = 41,
+                Title = "Book",
+                BasePath = sourceFolder,
+                Files =
+                [
+                    CreateTrackedFile(411, 41, firstSource),
+                    CreateTrackedFile(412, 41, secondSource)
+                ]
+            });
+            await db.SaveChangesAsync();
+
+            var result = Assert.Single(await service.ExecuteRenameAsync(
+            [
+                new RenameOperation
+                {
+                    AudiobookId = 41,
+                    CurrentFolderPath = sourceFolder,
+                    CurrentFolderSemantics = ExpectedSemantics(sourceFolder),
+                    NewFolderPath = targetFolder,
+                    FileRenames =
+                    [
+                        new FileRenameOperation
+                        {
+                            FileId = 411,
+                            CurrentPath = firstSource,
+                            NewPath = firstTarget
+                        },
+                        new FileRenameOperation
+                        {
+                            FileId = 412,
+                            CurrentPath = secondSource,
+                            NewPath = secondTarget
+                        }
+                    ]
+                }
+            ]));
+
+            Assert.False(result.Success);
+            Assert.True(File.Exists(firstSource));
+            Assert.True(File.Exists(secondSource));
+            Assert.False(File.Exists(firstTarget));
+            Assert.False(File.Exists(secondTarget));
+            await using var verifyDb = CreateContext(dbName);
+            var saved = await verifyDb.Audiobooks
+                .Include(candidate => candidate.Files)
+                .SingleAsync(candidate => candidate.Id == 41);
+            Assert.Equal(NormalizePath(sourceFolder), NormalizePath(saved.BasePath));
+            Assert.Contains(saved.Files!, file =>
+                file.Id == 411
+                && NormalizePath(file.Path) == NormalizePath(firstSource));
+            Assert.Contains(saved.Files!, file =>
+                file.Id == 412
+                && NormalizePath(file.Path) == NormalizePath(secondSource));
+            coordinator.VerifyAll();
         }
 
         [Fact]
@@ -1616,6 +2823,41 @@ namespace Listenarr.Tests.Features.Application.Audiobooks.Renaming
                         FileSystemCaseSensitivityMode.Auto,
                         Path.GetPathRoot(fullPath)!));
                 });
+            var verifiedCoordinator = BuildVerifiedRenameCoordinator(
+                (source, destination, operationId, _) =>
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                    File.Copy(source, destination, overwrite: false);
+                    if (PathsEqualForTest(destination, firstTarget))
+                    {
+                        cancellation.Cancel();
+                    }
+
+                    return Task.FromResult(
+                        new VerifiedFileRenamePreparationResult(
+                            true,
+                            new TestVerifiedRenameLease(
+                                operationId,
+                                rollBack: () =>
+                                {
+                                    if (File.Exists(destination))
+                                    {
+                                        File.Delete(destination);
+                                    }
+
+                                    return File.Exists(source);
+                                },
+                                complete: () =>
+                                {
+                                    if (File.Exists(source))
+                                    {
+                                        File.Delete(source);
+                                    }
+
+                                    return VerifiedFileRenameRetirementOutcome
+                                        .Completed;
+                                })));
+                });
             var (service, db, _) = BuildService(
                 new ApplicationSettings
                 {
@@ -1623,25 +2865,9 @@ namespace Listenarr.Tests.Features.Application.Audiobooks.Renaming
                     FolderNamingPattern = "{Author}/{Title}",
                     FileNamingPattern = "{Title}"
                 },
-                fileMover => fileMover.Setup(mover => mover.MoveFilePreservingPhysicalIdentityAsync(
-                        It.IsAny<string>(),
-                        It.IsAny<string>(),
-                        It.IsAny<string>(),
-                        It.IsAny<Guid>(),
-                        It.IsAny<int>(),
-                        It.IsAny<int>()))
-                    .Returns<string, string, string, Guid, int, int>((source, destination, _, _, _, _) =>
-                    {
-                        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-                        File.Move(source, destination, overwrite: true);
-                        if (PathsEqualForTest(destination, firstTarget))
-                        {
-                            cancellation.Cancel();
-                        }
-
-                        return Task.FromResult(true);
-                    }),
-                identityResolverOverride: identityResolver.Object);
+                identityResolverOverride: identityResolver.Object,
+                verifiedFileRenameTransactionCoordinatorOverride:
+                    verifiedCoordinator);
             db.Audiobooks.Add(new Audiobook
             {
                 Id = 15,
@@ -2121,6 +3347,126 @@ namespace Listenarr.Tests.Features.Application.Audiobooks.Renaming
             }
         }
 
+        private static IVerifiedFileRenameTransactionCoordinator
+            BuildVerifiedRenameCoordinator(
+                Func<string, string, Guid, FilePublicationSourceProof,
+                    Task<VerifiedFileRenamePreparationResult>> prepare)
+        {
+            var coordinator =
+                new Mock<IVerifiedFileRenameTransactionCoordinator>(
+                    MockBehavior.Strict);
+            coordinator.Setup(candidate => candidate.PrepareAsync(
+                    It.IsAny<string>(),
+                    It.IsAny<string>(),
+                    It.IsAny<Guid>(),
+                    It.IsAny<Guid>(),
+                    It.IsAny<VerifiedFileRenameBatchManifest>(),
+                    It.IsAny<int>(),
+                    It.IsAny<int>(),
+                    It.IsAny<FilePublicationSourceProof>(),
+                    It.IsAny<CancellationToken>()))
+                .Returns<string, string, Guid, Guid,
+                    VerifiedFileRenameBatchManifest, int, int,
+                    FilePublicationSourceProof, CancellationToken>(
+                    (source, destination, operationId, _, _, _, _, proof, _) =>
+                        prepare(source, destination, operationId, proof));
+            return coordinator.Object;
+        }
+
+        private static IVerifiedFileRenameTransactionCoordinator
+            BuildDefaultVerifiedRenameCoordinator()
+        {
+            var coordinator =
+                new Mock<IVerifiedFileRenameTransactionCoordinator>(
+                    MockBehavior.Strict);
+            coordinator.Setup(candidate => candidate.PrepareAsync(
+                    It.IsAny<string>(),
+                    It.IsAny<string>(),
+                    It.IsAny<Guid>(),
+                    It.IsAny<Guid>(),
+                    It.IsAny<VerifiedFileRenameBatchManifest>(),
+                    It.IsAny<int>(),
+                    It.IsAny<int>(),
+                    It.IsAny<FilePublicationSourceProof>(),
+                    It.IsAny<CancellationToken>()))
+                .Returns<string, string, Guid, Guid,
+                    VerifiedFileRenameBatchManifest, int, int,
+                    FilePublicationSourceProof, CancellationToken>(
+                    (source, destination, operationId, _, _, _, _, proof, _) =>
+                    {
+                        var sourceBytes = File.ReadAllBytes(source);
+                        var sourceHash = Convert.ToHexString(
+                            System.Security.Cryptography.SHA256.HashData(
+                                sourceBytes));
+                        if (sourceBytes.LongLength != proof.Length
+                            || !string.Equals(
+                                sourceHash,
+                                proof.Sha256,
+                                StringComparison.OrdinalIgnoreCase)
+                            || File.Exists(destination))
+                        {
+                            return Task.FromResult(
+                                new VerifiedFileRenamePreparationResult(
+                                    false,
+                                    Error:
+                                        "The organize source or destination changed before verified publication."));
+                        }
+
+                        var parent = Path.GetDirectoryName(destination);
+                        if (!string.IsNullOrWhiteSpace(parent))
+                        {
+                            Directory.CreateDirectory(parent);
+                        }
+
+                        File.Copy(source, destination, overwrite: false);
+                        var lease = new TestVerifiedRenameLease(
+                            operationId,
+                            rollBack: () =>
+                            {
+                                if (File.Exists(destination))
+                                {
+                                    File.Delete(destination);
+                                }
+
+                                return File.Exists(source);
+                            },
+                            complete: () =>
+                            {
+                                if (!File.Exists(destination))
+                                {
+                                    return VerifiedFileRenameRetirementOutcome
+                                        .NeedsAttention;
+                                }
+
+                                var targetBytes = File.ReadAllBytes(destination);
+                                var targetHash = Convert.ToHexString(
+                                    System.Security.Cryptography.SHA256.HashData(
+                                        targetBytes));
+                                if (targetBytes.LongLength != proof.Length
+                                    || !string.Equals(
+                                        targetHash,
+                                        proof.Sha256,
+                                        StringComparison.OrdinalIgnoreCase))
+                                {
+                                    return VerifiedFileRenameRetirementOutcome
+                                        .NeedsAttention;
+                                }
+
+                                if (File.Exists(source))
+                                {
+                                    File.Delete(source);
+                                }
+
+                                return VerifiedFileRenameRetirementOutcome.Completed;
+                            });
+                        return Task.FromResult(
+                            new VerifiedFileRenamePreparationResult(
+                                true,
+                                lease));
+                    });
+            return coordinator.Object;
+        }
+
         private (RenameService Service, ListenArrDbContext Db, string DbName) BuildService(
             ApplicationSettings settings,
             Action<Mock<IFileMover>>? configureFileMover = null,
@@ -2131,7 +3477,11 @@ namespace Listenarr.Tests.Features.Application.Audiobooks.Renaming
             IFileSystemSemanticsResolver? semanticsResolverOverride = null,
             IRootFolderService? rootFolderServiceOverride = null,
             IAudiobookFilePathIdentityResolver? identityResolverOverride = null,
-            IMoveQueueService? moveQueueServiceOverride = null)
+            IMoveQueueService? moveQueueServiceOverride = null,
+            IFilePublicationSourceCapability? filePublicationSourceCapabilityOverride = null,
+            IVerifiedFileRenameTransactionCoordinator? verifiedFileRenameTransactionCoordinatorOverride = null,
+            IFilePublicationCapabilityResolver? filePublicationCapabilityResolverOverride = null,
+            Func<IAudiobookRepository, IAudiobookRepository>? decorateAudiobookRepository = null)
         {
             var dbName = Guid.NewGuid().ToString();
             var options = new DbContextOptionsBuilder<ListenArrDbContext>()
@@ -2274,11 +3624,37 @@ namespace Listenarr.Tests.Features.Application.Audiobooks.Renaming
                     It.IsAny<CancellationToken>()))
                 .Returns<int, IReadOnlyCollection<Guid>, CancellationToken>(
                     (_, _, cancellationToken) => repo.SaveChangesAsync(cancellationToken));
+            var sourceCapability = filePublicationSourceCapabilityOverride;
+            if (sourceCapability == null)
+            {
+                var sourceCapabilityMock = new Mock<IFilePublicationSourceCapability>(
+                    MockBehavior.Strict);
+                sourceCapabilityMock.Setup(capability => capability.CheckAsync(
+                        It.IsAny<string>(),
+                        It.IsAny<CancellationToken>()))
+                    .Returns<string, CancellationToken>((path, _) =>
+                    {
+                        var bytes = File.ReadAllBytes(path);
+                        var proof = new FilePublicationSourceProof(
+                            GetPhysicalObjectIdentity(path),
+                            bytes.LongLength,
+                            Convert.ToHexString(
+                                System.Security.Cryptography.SHA256.HashData(bytes)));
+                        return Task.FromResult(
+                            FilePublicationSourceCapabilityResult.SupportedForProof(
+                                proof));
+                    });
+                sourceCapability = sourceCapabilityMock.Object;
+            }
+            var verifiedRenameCoordinator =
+                verifiedFileRenameTransactionCoordinatorOverride
+                ?? BuildDefaultVerifiedRenameCoordinator();
+
             var service = new RenameService(
                 config.Object,
                 fileNaming,
                 fileMover.Object,
-                repo,
+                decorateAudiobookRepository?.Invoke(repo) ?? repo,
                 fileRepository,
                 identityResolver,
                 mutationCoordinator ?? new FilesystemMutationCoordinator(),
@@ -2289,7 +3665,10 @@ namespace Listenarr.Tests.Features.Application.Audiobooks.Renaming
                 moveQueueServiceOverride ?? moveQueueService.Object,
                 directoryOwnershipStore.Object,
                 renameCommitStore.Object,
-                rootFolderServiceOverride);
+                sourceCapability,
+                verifiedRenameCoordinator,
+                rootFolderServiceOverride,
+                filePublicationCapabilityResolver: filePublicationCapabilityResolverOverride);
 
             return (service, db, dbName);
         }
@@ -2320,6 +3699,57 @@ namespace Listenarr.Tests.Features.Application.Audiobooks.Renaming
         {
             using var lease = PinnedAudiobookFileRegistrationLease.Open(path);
             return lease.PhysicalObjectIdentity;
+        }
+
+        private static IFilePublicationSourceCapability BuildContentOnlySourceCapability()
+        {
+            var capability = new Mock<IFilePublicationSourceCapability>(MockBehavior.Strict);
+            capability.Setup(candidate => candidate.CheckAsync(
+                    It.IsAny<string>(),
+                    It.IsAny<CancellationToken>()))
+                .Returns<string, CancellationToken>((path, _) =>
+                {
+                    var bytes = File.ReadAllBytes(path);
+                    var hash = Convert.ToHexString(
+                        System.Security.Cryptography.SHA256.HashData(bytes));
+                    return Task.FromResult(
+                        FilePublicationSourceCapabilityResult.SupportedForProof(
+                            new FilePublicationSourceProof(
+                                $"content-only:{hash}",
+                                bytes.LongLength,
+                                hash,
+                                FilePublicationSourceAuthority.ContentOnly)));
+                });
+            return capability.Object;
+        }
+
+        private sealed class TestVerifiedRenameLease(
+            Guid operationId,
+            Func<bool> rollBack,
+            Func<VerifiedFileRenameRetirementOutcome> complete,
+            Action? dispose = null) : IVerifiedFileRenameLease
+        {
+            public Guid OperationId { get; } = operationId;
+
+            public Task<bool> RollBackAsync(
+                CancellationToken cancellationToken = default)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return Task.FromResult(rollBack());
+            }
+
+            public Task<VerifiedFileRenameRetirementOutcome> CompleteSourceRetirementAsync(
+                CancellationToken cancellationToken = default)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return Task.FromResult(complete());
+            }
+
+            public ValueTask DisposeAsync()
+            {
+                dispose?.Invoke();
+                return ValueTask.CompletedTask;
+            }
         }
 
         private static IFileSystemSemanticsResolver BuildSemanticsResolver(FileSystemCaseSensitivity? caseSensitivity)

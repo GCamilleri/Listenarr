@@ -30,34 +30,19 @@ namespace Listenarr.Application.Audiobooks.Jobs
         public string BookFolder { get; set; } = string.Empty;
         public long Size { get; set; }
         public int FileCount { get; set; }
+        // Sum of every scanned audio file, or null when any duration is unavailable.
+        public double? DurationSeconds { get; set; }
         public string? Title { get; set; }
         public string? Author { get; set; }
         public string? Series { get; set; }
         public string? SeriesNumber { get; set; }
         public string? Year { get; set; }
         public string? Narrator { get; set; }
+        public List<string> Narrators { get; set; } = new();
         public string? Description { get; set; }
         public string? CoverPath { get; set; }
         public string? Asin { get; set; }
         public string Format { get; set; } = string.Empty;
-
-        /// <summary>
-        /// Summed runtime of every file in the group, when ffprobe could read it.
-        /// </summary>
-        public double? DurationSeconds { get; set; }
-    }
-
-    /// <summary>
-    /// Per-job observability for the unmatched scan. Without it a scan that read no
-    /// tags at all and a scan where every file was genuinely untagged look identical.
-    /// </summary>
-    public class UnmatchedScanDiagnostics
-    {
-        public bool TagReadingAvailable { get; set; }
-        public int FilesProbed { get; set; }
-        public int ProbeFailures { get; set; }
-        public int DirectoriesSkipped { get; set; }
-        public string? Message { get; set; }
     }
 
     public static class UnmatchedScanPublicError
@@ -77,14 +62,19 @@ namespace Listenarr.Application.Audiobooks.Jobs
         public string Status { get; set; } = "Queued";
         public string? Error { get; set; }
         public List<UnmatchedFileResult>? Results { get; set; }
-        public UnmatchedScanDiagnostics? Diagnostics { get; set; }
+        public List<string> Warnings { get; set; } = new();
     }
 
     public interface IUnmatchedScanQueueService
     {
         Task<Guid> EnqueueAsync(string rootFolderPath);
         bool TryGetJob(Guid id, out UnmatchedScanJob? job);
-        void UpdateJob(Guid id, string status, List<UnmatchedFileResult>? results = null, string? error = null);
+        void UpdateJob(
+            Guid id,
+            string status,
+            List<UnmatchedFileResult>? results = null,
+            string? error = null,
+            List<string>? warnings = null);
         bool TryGetLastJobForPath(string rootFolderPath, out UnmatchedScanJob? job);
         ChannelReader<UnmatchedScanJob> Reader { get; }
     }
@@ -148,15 +138,24 @@ namespace Listenarr.Application.Audiobooks.Jobs
 
         public bool TryGetJob(Guid id, out UnmatchedScanJob? job) => _jobs.TryGetValue(id, out job);
 
-        public void UpdateJob(Guid id, string status, List<UnmatchedFileResult>? results = null, string? error = null)
+        public void UpdateJob(
+            Guid id,
+            string status,
+            List<UnmatchedFileResult>? results = null,
+            string? error = null,
+            List<string>? warnings = null)
         {
             if (!_jobs.TryGetValue(id, out var job)) return;
             job.Status = status;
             job.Error = error;
             if (results != null) job.Results = results;
-            if (status == "Completed")
+            if (warnings != null) job.Warnings = warnings;
+            if (status is "Completed" or "Failed")
             {
                 job.CompletedAt = DateTime.UtcNow;
+            }
+            if (status == "Completed")
+            {
                 _lastJobByPath[job.RootFolderPath] = id;
             }
             _jobs[id] = job;

@@ -40,6 +40,8 @@ namespace Listenarr.Domain.Search
         public string Id { get; set; } = string.Empty;
         public string Title { get; set; } = string.Empty;
         public string Artist { get; set; } = string.Empty;
+        public CandidateIdentityEvidence? IdentityEvidence { get; set; }
+        public IdentityEvidenceOrigin LanguageOrigin { get; set; }
         // Backwards-compatibility: some tests and callers expect `Author` property name.
         public string Author { get => Artist; set => Artist = value; }
         public string Album { get; set; } = string.Empty;
@@ -49,18 +51,6 @@ namespace Listenarr.Domain.Search
         public string PublishedDate { get; set; } = string.Empty;
         public string Format { get; set; } = string.Empty;
         public int Score { get; set; }
-
-        /// <summary>
-        /// Confidence, 0 to 1, that this result is the book the caller described. Null when the
-        /// request carried nothing to score against. See LibraryMatchScorer.
-        /// </summary>
-        public double? MatchScore { get; set; }
-
-        /// <summary>
-        /// Short human-readable notes behind <see cref="MatchScore"/>, for the UI to explain why
-        /// a row did or did not match.
-        /// </summary>
-        public List<string>? MatchReasons { get; set; }
     }
 
     /// <summary>
@@ -246,4 +236,5 @@ namespace Listenarr.Domain.Search
         public List<MetadataSearchResult> MetadataResults { get; set; } = new();
         public int TotalCount => IndexerResults.Count + MetadataResults.Count;
     }
+
 }

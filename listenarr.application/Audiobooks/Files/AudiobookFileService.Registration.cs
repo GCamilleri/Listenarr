@@ -6,6 +6,8 @@ public partial class AudiobookFileService
 {
     private sealed class AudiobookBasePathCommitContext
     {
+        public string? ExpectedBasePath { get; init; }
+        public bool AllowScanRepair { get; init; }
         public AudiobookBasePathMutation? Mutation { get; set; }
     }
 
@@ -87,11 +89,9 @@ public partial class AudiobookFileService
     {
         ArgumentNullException.ThrowIfNull(audiobook);
         ArgumentNullException.ThrowIfNull(registrationLease);
-        if (registrationLease.HasDurablePhysicalObjectIdentity)
-        {
-            throw new InvalidOperationException(
-                "Compatibility registration accepts path-only publication leases only.");
-        }
+        // Compatibility registration is path/content based. A live lease may
+        // expose a physical object identity, but it is deliberately ignored here
+        // rather than persisted as scan or metadata authority.
         if (!registrationLease.MatchesCurrentPublication()
             || !registrationLease.PrepareCleanupRecovery(audiobook.Id))
         {
@@ -119,16 +119,12 @@ public partial class AudiobookFileService
                 break;
 
             case AudiobookFileOwnershipCheckOutcome.AlreadyOwnedByAudiobook:
-                if (!string.IsNullOrWhiteSpace(
-                    initialOwnership.ExistingFile?.PhysicalObjectIdentity))
-                {
-                    return false;
-                }
-
+                // A pre-existing diagnostic physical identity does not veto a
+                // live verified publication of the same tracked path.
                 registration = authoritativeBasePath == null
                     ? new BasePathRegistrationOutcome(true, null)
                     : await ApplyAuthoritativeBasePathAsync(
-                        audiobook.Id,
+                        audiobook,
                         authoritativeBasePath,
                         cancellationToken);
                 break;
@@ -158,10 +154,16 @@ public partial class AudiobookFileService
     {
         ArgumentNullException.ThrowIfNull(audiobook);
         ArgumentNullException.ThrowIfNull(registrationLease);
-        if (!registrationLease.HasDurablePhysicalObjectIdentity)
+        if (IsScanOrMetadataSource(source)
+            || !registrationLease.HasDurablePhysicalObjectIdentity)
         {
-            throw new InvalidOperationException(
-                "Published-generation registration requires durable physical identity evidence.");
+            return await RegisterCompatibilityPublicationCoreAsync(
+                audiobook,
+                initialOwnership,
+                registrationLease,
+                authoritativeBasePath,
+                source,
+                cancellationToken);
         }
         if (!registrationLease.MatchesCurrentPublication()
             || !registrationLease.PrepareCleanupRecovery(audiobook.Id))
@@ -234,7 +236,7 @@ public partial class AudiobookFileService
                             var basePathCommit = authoritativeBasePath == null
                                 ? new BasePathRegistrationOutcome(true, null)
                                 : await ApplyAuthoritativeBasePathAsync(
-                                    audiobook.Id,
+                                    audiobook,
                                     authoritativeBasePath,
                                     cancellationToken);
                             if (!basePathCommit.Success)
@@ -409,45 +411,6 @@ public partial class AudiobookFileService
             audiobook.BasePath = basePathMutation.ExpectedCurrentBasePath;
         }
     }
-
-    private Task<BasePathRegistrationOutcome> ApplyAuthoritativeBasePathAsync(
-        int audiobookId,
-        string authoritativeBasePath,
-        CancellationToken cancellationToken) =>
-        filesystemMutationCoordinator.ExecuteExclusiveAsync(
-            globalToken => audiobookOperationCoordinator.ExecuteExclusiveAsync(
-                audiobookId,
-                async token =>
-                {
-                    var current = await audiobookRepository.GetByIdSnapshotAsync(
-                        audiobookId,
-                        token);
-                    if (current == null)
-                    {
-                        return new BasePathRegistrationOutcome(false, null);
-                    }
-
-                    if (string.Equals(
-                            current.BasePath,
-                            authoritativeBasePath,
-                            StringComparison.Ordinal))
-                    {
-                        return new BasePathRegistrationOutcome(true, null);
-                    }
-
-                    var mutation = new AudiobookBasePathMutation(
-                        audiobookId,
-                        current.BasePath,
-                        authoritativeBasePath);
-                    var applied = await audiobookFileRepository.ApplyBasePathAsync(
-                        mutation,
-                        token);
-                    return new BasePathRegistrationOutcome(
-                        applied,
-                        applied ? mutation : null);
-                },
-                globalToken),
-            cancellationToken);
 
     private static void ApplyCommittedBasePath(
         Audiobook audiobook,

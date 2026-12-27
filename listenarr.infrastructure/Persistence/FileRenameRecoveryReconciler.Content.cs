@@ -7,9 +7,9 @@ using Microsoft.Extensions.Logging;
 namespace Listenarr.Infrastructure.Persistence;
 
 /// <summary>
-/// Settles interrupted organize moves on FUSE storage by path and content. Physical identities
-/// there do not survive a remount, so the identity-based recovery would always give up and
-/// leave filesystem mutations disabled.
+/// Settles organize moves that the fork's 1.4.x releases left interrupted on FUSE storage, by
+/// path and content. Physical identities there do not survive a remount, so those releases
+/// parked the rows for repair, which keeps the audiobook from being organized again.
 /// </summary>
 public sealed partial class FileRenameRecoveryReconciler
 {
@@ -33,15 +33,20 @@ public sealed partial class FileRenameRecoveryReconciler
                 && journal.AudiobookId != null
                 && journal.AudiobookFileId >= 0
                 && journal.State != FileMutationJournalState.OwnerMetadataReconciled
-                && (journal.ProtocolVersion == FileMutationProtocol.VerifiedCopy
-                    || journal.ProtocolVersion == FileMutationProtocol.Current))
+                && journal.State != FileMutationJournalState.RolledBack
+                && journal.State != FileMutationJournalState.CompletedSourceRetained
+                && (journal.SourcePhysicalObjectIdentity
+                        == FileMutationProtocol.ForkContentProofIdentity
+                    || journal.ProtocolVersion
+                        == FileMutationProtocol.ParentGenerationMarkerlessDatabaseState))
             .OrderBy(journal => journal.CreatedAt)
             .ThenBy(journal => journal.OperationId)
             .ToListAsync(cancellationToken);
         foreach (var journal in pending)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (journal.ProtocolVersion == FileMutationProtocol.VerifiedCopy)
+            if (journal.SourcePhysicalObjectIdentity
+                == FileMutationProtocol.ForkContentProofIdentity)
             {
                 await ReconcileVerifiedCopyAsync(journal.OperationId, cancellationToken);
             }
@@ -142,10 +147,10 @@ public sealed partial class FileRenameRecoveryReconciler
             return;
         }
 
-        var ownerPointsToSource = await OwnerMetadataPointsToSourceAsync(
+        var ownerPointsToSource = await OwnerMetadataPointsToPathAsync(
             audiobook,
             file,
-            journal,
+            journal.SourcePath,
             cancellationToken);
         if (ownerPointsToSource == null)
         {

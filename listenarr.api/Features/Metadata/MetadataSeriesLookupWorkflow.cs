@@ -41,7 +41,6 @@ namespace Listenarr.Api.Features.Metadata
     internal sealed class MetadataSeriesLookupWorkflow
     {
         private readonly AudibleService _audibleService;
-        private readonly IImageCacheService _imageCacheService;
         private readonly ISeriesCatalogService _seriesCatalogService;
         private readonly IMemoryCache _cache;
         private readonly MetadataImageCacheWorkflow _imageCacheWorkflow;
@@ -51,7 +50,6 @@ namespace Listenarr.Api.Features.Metadata
 
         public MetadataSeriesLookupWorkflow(
             AudibleService audibleService,
-            IImageCacheService imageCacheService,
             ISeriesCatalogService seriesCatalogService,
             IMemoryCache cache,
             MetadataImageCacheWorkflow imageCacheWorkflow,
@@ -60,7 +58,6 @@ namespace Listenarr.Api.Features.Metadata
             ILogger logger)
         {
             _audibleService = audibleService;
-            _imageCacheService = imageCacheService;
             _seriesCatalogService = seriesCatalogService;
             _cache = cache;
             _imageCacheWorkflow = imageCacheWorkflow;
@@ -90,6 +87,13 @@ namespace Listenarr.Api.Features.Metadata
                 else if (_cache.TryGetValue(cacheKey, out MetadataSeriesLookupCacheEntry? cachedEntry) && cachedEntry != null)
                 {
                     cachedEntry.Asin ??= normalizedAsin;
+                    if (!string.IsNullOrWhiteSpace(cachedEntry.Asin))
+                    {
+                        // Re-resolve on every hit so a rewritten image gets a new
+                        // version token and a deleted image drops its old path.
+                        cachedEntry.CachedPath =
+                            await _imageCacheWorkflow.ResolveCachedSeriesImagePathAsync(cachedEntry.Asin);
+                    }
                     return MetadataSeriesLookupResult.Ok(_lookupResponseCache.MapSeriesLookupResponse(cachedEntry, normalizedName));
                 }
 
@@ -139,25 +143,14 @@ namespace Listenarr.Api.Features.Metadata
                 string? cachedPath = null;
                 if (!string.IsNullOrWhiteSpace(resolvedSeries.Asin))
                 {
-                    cachedPath = await _imageCacheWorkflow.ResolveCachedImagePathAsync(resolvedSeries.Asin);
+                    cachedPath = await _imageCacheWorkflow.ResolveCachedSeriesImagePathAsync(resolvedSeries.Asin);
 
                     if ((refresh || string.IsNullOrWhiteSpace(cachedPath)) && !string.IsNullOrWhiteSpace(imageUrl))
                     {
-                        try
-                        {
-                            cachedPath = await _imageCacheService.MoveToSeriesLibraryStorageAsync(
-                                resolvedSeries.Asin,
-                                imageUrl,
-                                forceRefresh: refresh);
-                            if (!string.IsNullOrWhiteSpace(cachedPath))
-                            {
-                                cachedPath = "/" + cachedPath.TrimStart('/');
-                            }
-                        }
-                        catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
-                        {
-                            _logger.LogWarning(ex, "Failed to cache series image for {Series}", normalizedName);
-                        }
+                        cachedPath = await _imageCacheWorkflow.TryCacheSeriesImageAsync(
+                            resolvedSeries.Asin,
+                            imageUrl,
+                            forceRefresh: refresh);
                     }
                 }
 

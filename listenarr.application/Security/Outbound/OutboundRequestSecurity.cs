@@ -48,7 +48,7 @@ public static class OutboundRequestSecurity
         if (!string.Equals(uri.Scheme, "http", StringComparison.OrdinalIgnoreCase)
             && !string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
         {
-            reason = $"Unsupported URL scheme '{uri.Scheme}'";
+            reason = "Unsupported URL scheme";
             return false;
         }
 
@@ -69,9 +69,9 @@ public static class OutboundRequestSecurity
                 return false;
             }
 
-            if (IPAddress.TryParse(host, out var ip) && SecurityRequestUtils.IsPrivateOrLoopback(ip))
+            if (IPAddress.TryParse(host, out var ip) && SecurityRequestUtils.IsBlockedOutboundAddress(ip))
             {
-                reason = "Private or loopback IP targets are not allowed";
+                reason = "Non-public IP targets are not allowed";
                 return false;
             }
         }
@@ -96,23 +96,21 @@ public static class OutboundRequestSecurity
 
             if (IPAddress.TryParse(host, out var parsedIp))
             {
-                return !SecurityRequestUtils.IsPrivateOrLoopback(parsedIp);
+                return !SecurityRequestUtils.IsBlockedOutboundAddress(parsedIp);
             }
 
             var addresses = await Dns.GetHostAddressesAsync(host);
             if (addresses == null || addresses.Length == 0)
             {
-                logger.LogWarning("Blocked outbound request because DNS resolution returned no addresses: {Host}", host);
+                logger.LogWarning("Blocked outbound request because DNS resolution returned no addresses");
                 return false;
             }
 
-            var privateOrLoopback = addresses.FirstOrDefault(SecurityRequestUtils.IsPrivateOrLoopback);
-            if (privateOrLoopback != null)
+            var blockedAddress = addresses.FirstOrDefault(SecurityRequestUtils.IsBlockedOutboundAddress);
+            if (blockedAddress != null)
             {
                 logger.LogWarning(
-                    "Blocked outbound request because DNS resolved to private/loopback address. Host={Host}, Address={Address}",
-                    host,
-                    privateOrLoopback);
+                    "Blocked outbound request because DNS resolved to a non-public address");
                 return false;
             }
 
@@ -120,12 +118,12 @@ public static class OutboundRequestSecurity
         }
         catch (SocketException ex)
         {
-            logger.LogWarning(ex, "Blocked outbound request because DNS resolution failed for host {Host}", uri.Host);
+            logger.LogWarning("Blocked outbound request because DNS resolution failed: SocketError={SocketError}", ex.SocketErrorCode);
             return false;
         }
         catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
         {
-            logger.LogWarning(ex, "Blocked outbound request due to unexpected DNS validation error for host {Host}", uri.Host);
+            logger.LogWarning("Blocked outbound request due to unexpected DNS validation error ({ExceptionType})", ex.GetType().Name);
             return false;
         }
     }
@@ -167,7 +165,8 @@ public static class OutboundRequestSecurity
                 var location = response.Headers.Location;
                 if (location == null)
                 {
-                    throw new HttpRequestException($"Redirect response from {currentUri} did not include a Location header.");
+                    response.Dispose();
+                    throw new HttpRequestException("Redirect response did not include a Location header.");
                 }
 
                 var nextUri = location.IsAbsoluteUri ? location : new Uri(currentUri, location);

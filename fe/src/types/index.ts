@@ -26,11 +26,6 @@ export interface BaseSearchResult {
   publishedDate: string
   format: string
   score?: number
-  // Confidence, 0 to 1, that this result is the book the request described. Only present when
-  // the request carried a title to score against.
-  matchScore?: number
-  // Short notes behind matchScore, e.g. "author matches", "runtime disagrees (329 min vs 1499 min)"
-  matchReasons?: string[]
 }
 
 export interface OpenLibraryBook {
@@ -76,9 +71,7 @@ export interface MetadataSearchResult extends BaseSearchResult {
   narrator?: string
   imageUrl?: string
   asin?: string
-  // The backend serialises Audible's ISBN as a string but binds List<string> on the way back in,
-  // so both shapes are legal here.
-  isbn?: string | string[]
+  isbn?: string
   series?: string
   seriesNumber?: string
   seriesAsin?: string
@@ -123,9 +116,7 @@ export interface SearchResult extends BaseSearchResult {
   narrator?: string
   imageUrl?: string
   asin?: string
-  // The backend serialises Audible's ISBN as a string but binds List<string> on the way back in,
-  // so both shapes are legal here.
-  isbn?: string | string[]
+  isbn?: string
   series?: string
   seriesNumber?: string
   seriesAsin?: string
@@ -134,6 +125,7 @@ export interface SearchResult extends BaseSearchResult {
   productUrl?: string // Direct link to Amazon/Audible product page
   isEnriched?: boolean
   metadataSource?: string // Which metadata API enriched this result
+  region?: string // Audible region the result was found in (e.g. 'fr', 'us')
   // Audible-style fields
   authors?: AudibleAuthor[]
   narrators?: AudibleNarrator[]
@@ -250,7 +242,7 @@ export interface ApiConfiguration {
 export interface DownloadClientConfiguration {
   id: string
   name: string
-  type: 'qbittorrent' | 'transmission' | 'sabnzbd' | 'nzbget'
+  type: 'qbittorrent' | 'transmission' | 'deluge' | 'sabnzbd' | 'nzbget'
   host: string
   port: number
   username: string
@@ -269,11 +261,10 @@ export interface DownloadClientSettings {
   apiKey?: string
   urlBase?: string
   category?: string
+  postImportCategory?: string
+  addPaused?: boolean
   tags?: string
   recentPriority?: string
-  olderPriority?: string
-  removeCompleted?: boolean
-  removeFailed?: boolean
   initialState?: string
   sequentialOrder?: boolean
   firstAndLastFirst?: boolean
@@ -339,9 +330,11 @@ export interface RootFolder {
   canScanFilesystem?: boolean
   canPublishNewFiles?: boolean
   canMutateFilesystem?: boolean
-  canRetireWithDurableIdentity?: boolean
+  canRetireSource?: boolean
   canRetireAfterVerifiedCopy?: boolean
+  /** @deprecated Compatibility value only; use current storage capability fields. */
   weakStorageSourceCleanupPolicy?: 'RetainSource' | 'DeleteSourceAfterVerifiedCopy'
+  /** @deprecated Revision of the legacy setting; does not authorize source deletion. */
   weakStoragePolicyRevision?: number
   confirmationToken?: string | null
   activeRelocation?: RootFolderPathChangeResult | null
@@ -655,6 +648,7 @@ export interface MonitoredAuthor {
   authorAsin?: string
   region: string
   language: string
+  qualityProfileId?: number | null
   createdAt: string
   updatedAt: string
   lastCheckedAt?: string
@@ -682,6 +676,7 @@ export interface MonitoredSeries {
   seriesAsin?: string
   region: string
   language: string
+  qualityProfileId?: number | null
   createdAt: string
   updatedAt: string
   lastCheckedAt?: string
@@ -745,6 +740,7 @@ export interface Audiobook {
   authors?: string[]
   publishedDate?: string
   publishYear?: string
+  added?: string | null
   series?: string
   seriesNumber?: string
   seriesMemberships?: AudiobookSeriesMembership[]
@@ -754,6 +750,10 @@ export interface Audiobook {
   narrators?: string[]
   isbn?: string
   asin?: string
+  // Server-computed in the library list: why Audible can't be asked for this book (missing_title,
+  // missing_author, missing_asin, invalid_asin, missing_region); the "Broken books" group lists the
+  // books that have some
+  brokenReasons?: string[]
   openLibraryId?: string
   publisher?: string
   language?: string
@@ -789,6 +789,8 @@ export interface Audiobook {
   // Optional list of author ASINs (populated by backend when available)
   authorAsins?: string[]
   identifiers?: AudiobookExternalIdentifier[]
+  // The library's list: the region of asin, when the book's identifiers say it
+  asinRegion?: string | null
   // Server-computed flag indicating if this audiobook is wanted (monitored and missing files)
   wanted?: boolean
   // Server-computed list status used by slim /library responses.
@@ -1099,6 +1101,7 @@ export interface ManualImportRequestItem {
   relativePath?: string
   fullPath: string
   matchedAudiobookId?: number
+  expectedBasePath?: string
   releaseGroup?: string | null
   qualityProfileId?: number | null
   language?: string | null
@@ -1111,23 +1114,9 @@ export interface ManualImportRequest {
   action?: 'none' | 'move' | 'copy' | 'hardlink/copy'
   includeCompanionFiles?: boolean
   cleanupEmptySourceFolders?: boolean
-  /**
-   * Opt in to registering these files against an audiobook that already tracks files in a
-   * different folder. Off by default so a wrong match cannot merge two books into one.
-   */
+  // Add files to a book that already has files even when nothing shows they are the same book
   allowMergeIntoExistingAudiobook?: boolean
   items?: ManualImportRequestItem[]
-}
-
-export interface AddToLibraryOptions {
-  monitored?: boolean
-  qualityProfileId?: number
-  autoSearch?: boolean
-  searchResult?: SearchResult
-  /** An exact folder for this one book. Never a root folder: use rootFolderId for that. */
-  destinationPath?: string
-  /** Put the book under this root folder using the configured folder naming pattern. */
-  rootFolderId?: number
 }
 
 export interface ManualImportResult {
@@ -1227,39 +1216,32 @@ export interface UnmatchedFileItem {
   bookFolder: string
   size: number
   fileCount: number
+  durationSeconds?: number | null
   title?: string
   author?: string
   series?: string
   seriesNumber?: string
   year?: string
   narrator?: string
+  narrators?: string[]
   description?: string
   coverPath?: string
   asin?: string
   format: string
   duration?: string
-  durationSeconds?: number
-}
-
-export interface UnmatchedScanDiagnostics {
-  tagReadingAvailable: boolean
-  filesProbed: number
-  probeFailures: number
-  directoriesSkipped: number
-  message?: string
 }
 
 export interface UnmatchedFilesResponse {
   jobId: string
   status: 'Queued' | 'Processing' | 'Completed' | 'Failed'
   error?: string
-  diagnostics?: UnmatchedScanDiagnostics | null
+  warnings?: string[]
   items: UnmatchedFileItem[]
 }
 
 export interface SavedUnmatchedResponse {
   lastScannedAt?: string
-  diagnostics?: UnmatchedScanDiagnostics | null
+  warnings?: string[]
   items: UnmatchedFileItem[]
 }
 
@@ -1320,6 +1302,7 @@ export interface FileRenameResultItem {
   newPath?: string
   success: boolean
   rolledBack: boolean
+  sourceRetained?: boolean
   error?: string
 }
 

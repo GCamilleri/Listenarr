@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using Listenarr.Application.Common.Exceptions;
 
 namespace Listenarr.Api.Features.Library;
 
@@ -10,6 +11,7 @@ public sealed partial class LibraryUpdateWorkflow
         bool basePathRewritten,
         bool suppressStaleImageUrl,
         bool metadataUpdateRequested,
+        int? resolvedQualityProfileId,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -20,6 +22,20 @@ public sealed partial class LibraryUpdateWorkflow
         if (existingAudiobook == null)
         {
             return new NotFoundObjectResult(new { message = "Audiobook not found" });
+        }
+
+        if (!basePathRewritten && request.FilePath != null
+            && !string.Equals(request.FilePath, existingAudiobook.FilePath, StringComparison.Ordinal))
+        {
+            try
+            {
+                await scope.ServiceProvider.GetRequiredService<IMoveQueueService>()
+                    .EnsureFilesystemMutationAllowedAsync(id, cancellationToken);
+            }
+            catch (ListenarrApplicationException ex)
+            {
+                return ToApplicationExceptionResult(ex);
+            }
         }
 
         var legacyIdentifierFieldsTouched = false;
@@ -70,10 +86,12 @@ public sealed partial class LibraryUpdateWorkflow
         if (request.FileSize.HasValue) existingAudiobook.FileSize = request.FileSize;
         if (request.Quality != null) existingAudiobook.Quality = request.Quality;
 
-        await ApplyQualityProfileAsync(
-            existingAudiobook,
-            request,
-            cancellationToken);
+        if (resolvedQualityProfileId.HasValue)
+        {
+            existingAudiobook.QualityProfileId = resolvedQualityProfileId.Value;
+            _logger.LogInformation("Updated quality profile for audiobook '{Title}' to ID {ProfileId}",
+                LogRedaction.SanitizeText(existingAudiobook.Title), resolvedQualityProfileId.Value);
+        }
 
         if (legacyIdentifierFieldsTouched)
         {

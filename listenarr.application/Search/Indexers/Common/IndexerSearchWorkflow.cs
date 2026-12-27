@@ -84,12 +84,12 @@ public class IndexerSearchWorkflow
                 // OperationCanceledException here is an HttpClient per-request timeout
                 // (TaskCanceledException derives from OperationCanceledException). Contain it
                 // to this indexer so a single slow indexer can't abort every other one's results.
-                _logger.LogWarning(ex, "Timed out searching indexer {Name} for query: {Query}", indexer.Name, query);
+                _logger.LogWarning("Timed out searching indexer {IndexerId}. Failure={Failure}", indexer.Id, ExceptionLogDiagnostics.Describe(ex));
                 return new List<IndexerSearchResult>();
             }
             catch (Exception ex) when (ex is not OutOfMemoryException && ex is not StackOverflowException)
             {
-                _logger.LogError(ex, "Error searching indexer {Name} for query: {Query}", indexer.Name, query);
+                _logger.LogError("Error searching indexer {IndexerId}. Failure={Failure}", indexer.Id, ExceptionLogDiagnostics.Describe(ex));
                 return new List<IndexerSearchResult>();
             }
         }).ToList();
@@ -132,7 +132,7 @@ public class IndexerSearchWorkflow
         }
         catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
         {
-            _logger.LogError(ex, "Error searching indexer {ApiId} for query: {Query}", apiId, query);
+            _logger.LogError("Error searching indexer. Failure={Failure}", ExceptionLogDiagnostics.Describe(ex));
             return new List<SearchResult>();
         }
     }
@@ -158,7 +158,7 @@ public class IndexerSearchWorkflow
         }
         catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
         {
-            _logger.LogError(ex, "Error searching indexer {ApiId} for query: {Query}", apiId, query);
+            _logger.LogError("Error searching indexer. Failure={Failure}", ExceptionLogDiagnostics.Describe(ex));
             return new List<IndexerSearchResult>();
         }
     }
@@ -175,7 +175,7 @@ public class IndexerSearchWorkflow
         }
         catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
         {
-            _logger.LogError(ex, "Error testing API connection for {ApiId}", apiId);
+            _logger.LogError("Error testing API connection. Failure={Failure}", ExceptionLogDiagnostics.Describe(ex));
             return false;
         }
     }
@@ -215,6 +215,16 @@ public class IndexerSearchWorkflow
         try
         {
             query = IndexerQuerySanitizer.Sanitize(query);
+            if (string.IsNullOrWhiteSpace(query))
+            {
+                // A query that sanitizes to nothing (dash-only or punctuation-only input) must
+                // never be dispatched: some indexers treat an empty query as "browse everything"
+                // and would return unrelated releases that could then be grabbed. Fail closed.
+                _logger.LogWarning(
+                    "Skipping indexer {Name} ({Implementation}): the search query was empty after sanitization",
+                    indexer.Name, indexer.Implementation);
+                return new List<IndexerSearchResult>();
+            }
             _logger.LogInformation("Searching indexer {Name} ({Implementation}) for: {Query}", indexer.Name, indexer.Implementation, query);
 
             var fallbackName = GetFallbackIndexerName(indexer);
@@ -239,7 +249,7 @@ public class IndexerSearchWorkflow
         }
         catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
         {
-            _logger.LogError(ex, "Error searching indexer {Name}", indexer.Name);
+            _logger.LogError("Error searching indexer {IndexerId}. Failure={Failure}", indexer.Id, ExceptionLogDiagnostics.Describe(ex));
             return new List<IndexerSearchResult>();
         }
     }

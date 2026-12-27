@@ -8,6 +8,7 @@
  * (at your option) any later version.
  */
 
+using Listenarr.Application.Common;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Listenarr.Api.Features.Images
@@ -29,7 +30,8 @@ namespace Listenarr.Api.Features.Images
             IHeaderDictionary headers,
             string identifier,
             string relativePath,
-            string fullPath)
+            string fullPath,
+            bool hasCacheVersion = false)
         {
             var extension = Path.GetExtension(fullPath).ToLowerInvariant();
             var contentType = extension switch
@@ -43,7 +45,13 @@ namespace Listenarr.Api.Features.Images
             };
 
             _logger.LogInformation("Serving cached image for identifier: {Identifier}, path: {Path}", LogRedaction.SanitizeText(identifier), LogRedaction.SanitizeText(relativePath));
-            headers["Cache-Control"] = "private, max-age=3600";
+            // A ?v= token is derived from the cached file's timestamp and size,
+            // so a replaced cover gets a new URL and bypasses an old browser
+            // entry. Only versioned URLs get the 7-day max-age that keeps a
+            // ~3k-cover grid from refetching every browse. Unversioned URLs
+            // revalidate on every use, so callers that omit the token never
+            // keep a stale image after the file is rewritten.
+            headers["Cache-Control"] = ImageCacheVersioning.GetApiCacheControl(hasCacheVersion);
             return new PhysicalFileResult(fullPath, contentType)
             {
                 EnableRangeProcessing = true
@@ -63,7 +71,7 @@ namespace Listenarr.Api.Features.Images
                 if (!string.IsNullOrWhiteSpace(placeholderPath))
                 {
                     _logger.LogInformation("Serving placeholder image for {LogContext}: {LogValue}", LogRedaction.SanitizeText(logContext), LogRedaction.SanitizeText(logValue));
-                    headers["Cache-Control"] = "public, max-age=300";
+                    headers["Cache-Control"] = ImageCacheVersioning.PlaceholderCacheControl;
                     return new PhysicalFileResult(placeholderPath, "image/svg+xml");
                 }
             }
@@ -74,11 +82,11 @@ namespace Listenarr.Api.Features.Images
 
             if (!string.Equals(requestPath.Value, "/placeholder.svg", StringComparison.OrdinalIgnoreCase))
             {
-                headers["Cache-Control"] = "public, max-age=300";
+                headers["Cache-Control"] = ImageCacheVersioning.PlaceholderCacheControl;
                 return new RedirectResult("/placeholder.svg");
             }
 
-            headers["Cache-Control"] = "public, max-age=300";
+            headers["Cache-Control"] = ImageCacheVersioning.PlaceholderCacheControl;
             return new NotFoundObjectResult(new { message = notFoundMessage });
         }
 

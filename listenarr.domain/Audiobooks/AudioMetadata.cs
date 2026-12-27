@@ -22,14 +22,6 @@ namespace Listenarr.Domain.Audiobooks
     {
         public string Title { get; set; } = string.Empty;
         public string Artist { get; set; } = string.Empty;
-
-        /// <summary>
-        /// The resolved author list when one is known. File tags carry a single artist
-        /// string, so this stays null for tag-only metadata and the naming builder falls
-        /// back to the artist heuristic. Import flows that already hold a matched
-        /// audiobook set it so {Author} is the first author rather than a joined string.
-        /// </summary>
-        public List<string>? Authors { get; set; }
         public string Album { get; set; } = string.Empty;
         public string AlbumArtist { get; set; } = string.Empty;
         public string Genre { get; set; } = string.Empty;
@@ -44,9 +36,15 @@ namespace Listenarr.Domain.Audiobooks
         public string? Container { get; set; }
         // Audio codec: e.g., aac, mp3, opus
         public string? Codec { get; set; }
+        // Bits per second, as reported by ffprobe (not kbps).
         public int? BitRate { get; set; }
         public int? SampleRate { get; set; }
         public int? Channels { get; set; }
+        // True when the probe found at least one audio stream in the container.
+        public bool HasAudioStream { get; set; }
+        // True when the probe found a playable video stream. Attached-picture (cover art)
+        // streams are excluded: they are not playable video and must not disqualify an audiobook.
+        public bool HasVideoStream { get; set; }
         public string? Isbn { get; set; }
         public string? Asin { get; set; }
         public string? Description { get; set; }

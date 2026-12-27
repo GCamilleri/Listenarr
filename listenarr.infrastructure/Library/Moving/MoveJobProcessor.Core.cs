@@ -114,6 +114,19 @@ internal partial class MoveJobProcessor
                     return;
                 }
                 recoverySourceSemantics = resolvedSourceIdentity.Semantics;
+                var placement = job.GetPlacement();
+                if (placement != null
+                    && (!placement.MatchesPhysicalEndpoints(
+                            source, target, resolvedSourceIdentity.Semantics, targetSemantics)
+                        || !IsSourceInsideMetadataBasePath(
+                            placement.SourceBasePath, job.SourceCleanupBoundary, resolvedSourceIdentity.Semantics)
+                        || !IsSourceInsideMetadataBasePath(
+                            placement.TargetBasePath, targetIdentity.BoundaryPath, targetSemantics)))
+                {
+                    await MarkSourceStateNeedsAttentionAsync(
+                        job, "The durable move placement does not match its authorized physical endpoints.", stoppingToken);
+                    return;
+                }
                 if (!await EnsureNoExternalRecoveryBoundaryOwnerAsync(
                         job,
                         source,
@@ -276,27 +289,6 @@ internal partial class MoveJobProcessor
             }
 
             audiobook = currentAudiobook;
-            IReadOnlyDictionary<string, string>? sourcePhysicalObjectIdentities = null;
-            if (recoveredMove?.SourceCleanupCompleted != true)
-            {
-                try
-                {
-                    sourcePhysicalObjectIdentities = BuildSourcePhysicalObjectIdentities(
-                        audiobook,
-                        job,
-                        source,
-                        sourceIdentity.Semantics);
-                }
-                catch (MoveNeedsAttentionException exception)
-                {
-                    await MarkSourceStateNeedsAttentionAsync(
-                        job,
-                        exception.Message,
-                        stoppingToken);
-                    return;
-                }
-            }
-
             var sourceSemantics = sourceIdentity.Semantics;
             cleanupBoundaryResolution ??= GetPersistedCleanupBoundary(job);
             LogCleanupBoundary(job, cleanupBoundaryResolution);
@@ -323,7 +315,6 @@ internal partial class MoveJobProcessor
                 targetSemantics,
                 cleanupBoundaryResolution,
                 recoveredMove,
-                sourcePhysicalObjectIdentities,
                 scope,
                 registerPostCommit,
                 stoppingToken);
@@ -358,13 +349,13 @@ internal partial class MoveJobProcessor
         FileSystemPathSemantics targetSemantics,
         MoveCleanupBoundaryResolution cleanupBoundaryResolution,
         AudiobookContentMoveResult? recoveredMove,
-        IReadOnlyDictionary<string, string>? sourcePhysicalObjectIdentities,
         IServiceScope scope,
         Action<MovePostCommitContext> registerPostCommit,
         CancellationToken stoppingToken)
     {
         AudiobookContentMoveRequest? moveRequest = null;
         AudiobookContentMoveResult? moveResult = recoveredMove;
+        var ownerMetadataCommitted = false;
         try
         {
             moveRequest = CreateContentMoveRequest(
@@ -374,46 +365,27 @@ internal partial class MoveJobProcessor
                 sourceSemantics,
                 targetSemantics,
                 cleanupBoundaryResolution.Boundary,
-                sourcePhysicalObjectIdentities,
                 (progress, phase, token) =>
                     moveQueueService.PublishProgressAsync(
                         job.Id,
                         progress,
                         phase,
                         token));
+            moveRequest = moveRequest with
+            {
+                CommitOwnerMetadataAsync = async (publication, token) =>
+                {
+                    await CommitMoveOwnerMetadataAsync(job, audiobook.Id, moveRequest!, publication, token);
+                    ownerMetadataCommitted = true;
+                }
+            };
             moveResult ??= await contentMoveService.MoveContentsAsync(moveRequest, stoppingToken);
             moveResult = await contentMoveService.ResumeSourceCleanupAsync(moveRequest, moveResult, stoppingToken);
             source = moveResult.Source;
             target = moveResult.Target;
-            if (AfterSourceCleanupBeforeMetadataRewriteForTest != null)
+            if (!ownerMetadataCommitted)
             {
-                await AfterSourceCleanupBeforeMetadataRewriteForTest(job);
-            }
-            await contentMoveService.EnsureMutationAuthorizedAsync(
-                moveRequest,
-                stoppingToken);
-            await contentMoveService.VerifyTargetBeforeMetadataRewriteAsync(
-                moveRequest,
-                moveResult,
-                stoppingToken);
-
-            using (var rewriteScope = scopeFactory.CreateScope())
-            {
-                var rewriteRepository = rewriteScope.ServiceProvider.GetRequiredService<IAudiobookRepository>();
-                var targetCaseSensitivityMode = job.TryGetTargetIdentity(out var targetIdentity)
-                    ? targetIdentity.RequestedMode
-                    : FileSystemCaseSensitivityMode.Auto;
-                await MovedAudiobookPathRewriter.RewriteAsync(
-                    audiobook.Id,
-                    source,
-                    target,
-                    moveRequest.SourceSemantics,
-                    moveRequest.TargetSemantics,
-                    rewriteRepository,
-                    logger,
-                    stoppingToken,
-                    moveResult.TargetPhysicalObjectIdentities,
-                    targetCaseSensitivityMode);
+                await CommitMoveOwnerMetadataAsync(job, audiobook.Id, moveRequest, moveResult, stoppingToken);
             }
 
             using var currentAudiobookScope = scopeFactory.CreateScope();
@@ -490,6 +462,7 @@ internal partial class MoveJobProcessor
         }
         finally
         {
+            moveResult?.SourceAncestorRetirementLease?.Dispose();
             moveResult?.TargetVerificationLease?.Dispose();
         }
     }

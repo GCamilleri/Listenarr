@@ -37,11 +37,7 @@ namespace Listenarr.Application.Audiobooks.Contracts
 
         public string? DestinationPath { get; set; }
 
-        /// <summary>
-        /// Place the book under this root folder using the configured folder naming pattern.
-        /// Ignored when <see cref="DestinationPath"/> names an exact folder.
-        /// </summary>
-        public int? RootFolderId { get; set; }
+        public string? DestinationRoot { get; set; }
 
         public SearchResult? SearchResult { get; set; }
 
@@ -69,5 +65,17 @@ namespace Listenarr.Application.Audiobooks.Contracts
         public string? ResolvedDestination { get; set; }
 
         public Audiobook? Audiobook { get; set; }
+
+        public bool IsQualityProfileFailure =>
+            ValidationFailed
+            && (ValidationCode == LibraryAddValidationCodes.QualityProfileRequired
+                || ValidationCode == LibraryAddValidationCodes.QualityProfileInvalid);
+    }
+
+    public static class LibraryAddValidationCodes
+    {
+        public const string QualityProfileRequired = "quality_profile_required";
+
+        public const string QualityProfileInvalid = "quality_profile_invalid";
     }
 }

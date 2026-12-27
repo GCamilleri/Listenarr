@@ -37,15 +37,11 @@ namespace Listenarr.Application.Metadata.Audible
         public int? TotalResults { get; set; }
 
         /// <summary>
-        /// The request did not complete: a transport error, a timeout or a non-success status.
-        /// Without this an Audible outage is indistinguishable from "this book does not exist".
+        /// True when Audible did not answer, so an empty <see cref="Results"/> means the
+        /// lookup failed rather than the catalogue having nothing. Callers that treat an
+        /// empty list as "this book does not exist" need to check this first.
         /// </summary>
-        public bool Failed { get; set; }
-
-        /// <summary>Audible answered 429. <see cref="RetryAfter"/> carries the header when it sent one.</summary>
-        public bool RateLimited { get; set; }
-
-        public TimeSpan? RetryAfter { get; set; }
+        public bool ProviderUnavailable { get; set; }
     }
 
     public class AudibleSearchResult

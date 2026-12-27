@@ -206,10 +206,13 @@ public sealed class NativeTestWorkflowContractTests : BaseTests
             ".github",
             "workflows",
             "run-tests.yml")));
-        var linuxJob = ExtractJob(workflow, "unit-tests", "backend-tests-windows");
+        var linuxJob = ExtractJob(workflow, "backend-tests-linux", "backend-tests-windows");
         var windowsJob = ExtractJob(workflow, "backend-tests-windows", null);
 
-        AssertNativeJobContract(linuxJob, "ubuntu-24.04");
+        // The Linux job may be sent to a self-hosted runner; GitHub's image stays the default.
+        AssertNativeJobContract(
+            linuxJob,
+            "${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-24.04' }}");
         AssertNativeJobContract(windowsJob, "windows-2025");
     }
 
@@ -220,10 +223,10 @@ public sealed class NativeTestWorkflowContractTests : BaseTests
         var script = NormalizeLineEndings(File.ReadAllText(Path.Join(
             repositoryRoot,
             "scripts",
-            "run-native-backend-tests.sh")));
+            "run-native-backend-tests.ps1")));
 
         Assert.Contains(
-            "LISTENARR_REQUIRED_NATIVE_TEST_CAPABILITIES",
+            "$env:LISTENARR_REQUIRED_NATIVE_TEST_CAPABILITIES",
             script,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -240,21 +243,19 @@ public sealed class NativeTestWorkflowContractTests : BaseTests
             StringComparison.Ordinal);
         Assert.Equal(
             2,
-            Regex.Matches(script, @"(?m)^\s*dotnet test ").Count);
+            Regex.Matches(script, @"(?m)^\s*& dotnet test ").Count);
 
-        // The full suite runs unfiltered and its exit code is what the script
-        // exits with, so a failure can never be swallowed.
         var fullSuiteIndex = script.IndexOf(
-            "dotnet test listenarr.slnx",
+            "& dotnet test listenarr.slnx",
             StringComparison.Ordinal);
         Assert.True(fullSuiteIndex >= 0);
         var fullSuiteCommand = script[fullSuiteIndex..];
         Assert.DoesNotContain("--filter", fullSuiteCommand, StringComparison.Ordinal);
         Assert.Contains(
-            "exit_code=$?",
+            "$exitCode = $LASTEXITCODE",
             fullSuiteCommand,
             StringComparison.Ordinal);
-        Assert.Contains("exit \"$exit_code\"", fullSuiteCommand, StringComparison.Ordinal);
+        Assert.Contains("exit $exitCode", fullSuiteCommand, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -271,7 +272,7 @@ public sealed class NativeTestWorkflowContractTests : BaseTests
             Path.GetFullPath(Path.Join(
                 repositoryRoot,
                 "scripts",
-                "run-native-backend-tests.sh")),
+                "run-native-backend-tests.ps1")),
             Path.GetFullPath(Path.Join(
                 repositoryRoot,
                 ".github",
@@ -385,30 +386,51 @@ public sealed class NativeTestWorkflowContractTests : BaseTests
             + string.Join(Environment.NewLine, violations));
     }
 
+    [Fact]
+    public async Task ContractSourceEnumeration_ExcludesGeneratedCopiesAndKeepsWorkflowSources()
+    {
+        // Given
+        var source = await FileService.GetFileAsync(FileService.GetTempDirectory("tests"), "Current.cs");
+        var workflow = await FileService.GetFileAsync(FileService.GetTempDirectory(Path.Join(".github", "workflows")), "native.yml");
+        foreach (var directory in new[] { ".git", ".tmp", ".codex-build", "output", "artifacts", "bin", "obj", "node_modules", "publish", "docker-publish" })
+        {
+            await FileService.GetFileAsync(FileService.GetTempDirectory(Path.Join(directory, "nested")), "Generated.cs");
+        }
+
+        // When
+        var actual = EnumerateContractSourceFiles(FileService.GetTempPath()).Order(StringComparer.Ordinal).ToArray();
+
+        // Then
+        Assert.Equal(new[] { source, workflow }.Order(StringComparer.Ordinal), actual);
+    }
+
     private static IEnumerable<string> EnumerateContractSourceFiles(
         string repositoryRoot)
     {
-        return Directory
-            .EnumerateFiles(repositoryRoot, "*", SearchOption.AllDirectories)
-            .Where(path => path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
+        var excludedDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ".git", ".tmp", ".codex-build", "output", "artifacts", "bin", "obj", "node_modules", "publish", "docker-publish"
+        };
+        var pending = new Stack<string>();
+        pending.Push(repositoryRoot);
+        while (pending.TryPop(out var directory))
+        {
+            foreach (var path in Directory.EnumerateFiles(directory).Where(path =>
+                path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
                 || path.EndsWith(".ps1", StringComparison.OrdinalIgnoreCase)
                 || path.EndsWith(".yml", StringComparison.OrdinalIgnoreCase)
-                || path.EndsWith(".yaml", StringComparison.OrdinalIgnoreCase))
-            .Where(path => !path.Contains(
-                $"{Path.DirectorySeparatorChar}.git{Path.DirectorySeparatorChar}",
-                StringComparison.OrdinalIgnoreCase))
-            .Where(path => !path.Contains(
-                $"{Path.DirectorySeparatorChar}artifacts{Path.DirectorySeparatorChar}",
-                StringComparison.OrdinalIgnoreCase))
-            .Where(path => !path.Contains(
-                $"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}",
-                StringComparison.OrdinalIgnoreCase))
-            .Where(path => !path.Contains(
-                $"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}",
-                StringComparison.OrdinalIgnoreCase))
-            .Where(path => !path.Contains(
-                $"{Path.DirectorySeparatorChar}node_modules{Path.DirectorySeparatorChar}",
-                StringComparison.OrdinalIgnoreCase));
+                || path.EndsWith(".yaml", StringComparison.OrdinalIgnoreCase)))
+            {
+                yield return path;
+            }
+
+            foreach (var child in Directory.EnumerateDirectories(directory).Where(child =>
+                !excludedDirectories.Contains(Path.GetFileName(child))
+                && (File.GetAttributes(child) & FileAttributes.ReparsePoint) == 0))
+            {
+                pending.Push(child);
+            }
+        }
     }
 
     private static void AssertNativeJobContract(
@@ -420,12 +442,8 @@ public sealed class NativeTestWorkflowContractTests : BaseTests
             $"LISTENARR_REQUIRED_NATIVE_TEST_CAPABILITIES: '{RequiredCapabilities}'",
             job,
             StringComparison.Ordinal);
-        // The runner is bash, not pwsh: pwsh ships on the GitHub runner images
-        // but not on a typical developer machine, so the PowerShell version of
-        // this script could not be run or syntax-checked locally.
-        Assert.Contains("shell: bash", job, StringComparison.Ordinal);
         Assert.Contains(
-            "scripts/run-native-backend-tests.sh",
+            "pwsh -NoProfile -File scripts/run-native-backend-tests.ps1",
             job,
             StringComparison.Ordinal);
         Assert.DoesNotContain("dotnet test", job, StringComparison.Ordinal);

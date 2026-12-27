@@ -127,7 +127,7 @@ internal sealed partial class PinnedDirectoryCreation
         return unlinkError;
     }
 
-    private static bool IsRenameFlagUnsupported(int errorCode) =>
+    internal static bool IsRenameFlagUnsupported(int errorCode) =>
         errorCode is ErrnoInvalidArgument
             or ErrnoOperationNotSupported
             or ErrnoFunctionNotImplemented;

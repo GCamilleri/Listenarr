@@ -61,7 +61,7 @@ namespace Listenarr.Application.Metadata.Audible
                 language: language,
                 sortBy: "Relevance");
 
-            if (response.Results.Count > 0 || response.Failed)
+            if (response.Results.Count > 0)
             {
                 return ToSearchResponse(response);
             }
@@ -104,10 +104,7 @@ namespace Listenarr.Application.Metadata.Audible
             return new AudibleSearchResponse
             {
                 Results = filtered,
-                TotalResults = filtered.Count,
-                Failed = response.Failed,
-                RateLimited = response.RateLimited,
-                RetryAfter = response.RetryAfter
+                TotalResults = filtered.Count
             };
         }
 
@@ -176,7 +173,10 @@ namespace Listenarr.Application.Metadata.Audible
                 query, title, author, narrator, publisher,
                 page, limit, safeRegion, language, sortBy, returnRawProducts);
 
-            if (result.Results.Count == 0 && !result.Failed)
+            // A failed call returns zero results, so without the check the diacritics
+            // retry fires against an Audible that just timed out and spends the caller's
+            // remaining budget on a second request that fails the same way.
+            if (result.Results.Count == 0 && !result.ProviderUnavailable)
             {
                 var hasDiacritics =
                     HasDiacritics(query) || HasDiacritics(title) ||
@@ -220,16 +220,13 @@ namespace Listenarr.Application.Metadata.Audible
             if (!string.IsNullOrWhiteSpace(publisher)) parameters["publisher"] = publisher;
 
             var url = $"{AudibleRequestHelper.BuildApiBaseUrl(safeRegion)}/1.0/catalog/products/?{AudibleRequestHelper.BuildQueryString(parameters)}";
-            var apiResponse = await _apiClient.GetJsonDocumentResultAsync(url, safeRegion, includeLocaleHeaders: false, timeoutSeconds: 10);
-            using var doc = apiResponse.Document;
+            using var doc = await _apiClient.GetJsonDocumentAsync(url, safeRegion, includeLocaleHeaders: false, timeoutSeconds: 10);
             if (doc == null)
             {
-                return new SearchProductsDirectResponse
-                {
-                    Failed = apiResponse.Failed,
-                    RateLimited = apiResponse.RateLimited,
-                    RetryAfter = apiResponse.RetryAfter
-                };
+                // The client already logged why. What matters here is not losing the fact
+                // that it failed: an empty response with no marker is indistinguishable
+                // from Audible answering "no such book".
+                return new SearchProductsDirectResponse { ProviderUnavailable = true };
             }
 
             var root = doc.RootElement;
@@ -264,9 +261,7 @@ namespace Listenarr.Application.Metadata.Audible
             {
                 Results = response.Results,
                 TotalResults = response.TotalResults,
-                Failed = response.Failed,
-                RateLimited = response.RateLimited,
-                RetryAfter = response.RetryAfter
+                ProviderUnavailable = response.ProviderUnavailable
             };
         }
 

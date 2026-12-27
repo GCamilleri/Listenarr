@@ -20,7 +20,7 @@ public class MetadataConverters
         _requestContextAccessor = requestContextAccessor;
     }
 
-    private static List<AudiobookSeriesMembership>? BuildSeriesMemberships(IEnumerable<AudibleSeries>? series)
+    internal static List<AudiobookSeriesMembership>? BuildSeriesMemberships(IEnumerable<AudibleSeries>? series)
     {
         if (series == null)
         {
@@ -138,32 +138,7 @@ public class MetadataConverters
             Explicit = audnexusData.IsAdult ?? false
         };
 
-        var audnexusSeriesMemberships = new List<AudiobookSeriesMembership>();
-        if (audnexusData.SeriesPrimary != null)
-        {
-            audnexusSeriesMemberships.Add(new AudiobookSeriesMembership
-            {
-                SeriesName = audnexusData.SeriesPrimary.Name,
-                SeriesNumber = audnexusData.SeriesPrimary.Position,
-                IsPrimary = true,
-                SortOrder = 0
-            });
-        }
-
-        if (audnexusData.SeriesSecondary != null)
-        {
-            audnexusSeriesMemberships.Add(new AudiobookSeriesMembership
-            {
-                SeriesName = audnexusData.SeriesSecondary.Name,
-                SeriesNumber = audnexusData.SeriesSecondary.Position,
-                IsPrimary = audnexusSeriesMemberships.Count == 0,
-                SortOrder = audnexusSeriesMemberships.Count
-            });
-        }
-
-        metadata.SeriesMemberships = audnexusSeriesMemberships.Count == 0
-            ? null
-            : AudiobookSeriesMembershipHelper.Normalize(audnexusSeriesMemberships);
+        metadata.SeriesMemberships = BuildSeriesMemberships(AudnexusSeriesMapper.ToAudibleSeries(audnexusData));
         ApplyPrimarySeriesFields(metadata);
 
         if (metadata.SeriesMemberships != null && metadata.SeriesMemberships.Count > 0)
@@ -257,7 +232,8 @@ public class MetadataConverters
                 var cachedPath = await _imageCacheService.GetCachedImagePathAsync(asin);
                 if (!string.IsNullOrWhiteSpace(cachedPath))
                 {
-                    imageUrl = ApiVersionUtils.BuildImagePath(asin, _requestContextAccessor?.Current?.Path);
+                    var cachedImagePath = ApiVersionUtils.BuildImagePath(asin, _requestContextAccessor?.Current?.Path);
+                    imageUrl = _imageCacheService!.AppendCacheVersion(cachedImagePath, cachedPath);
                     _logger.LogInformation("Using cached image for ASIN {Asin}: {ImageUrl}", asin, imageUrl);
                 }
                 else
@@ -266,8 +242,11 @@ public class MetadataConverters
                     // and avoid external URL failures. Background download will populate cache.
                     imageUrl = ApiVersionUtils.BuildImagePath(asin, _requestContextAccessor?.Current?.Path);
                     _logger.LogDebug("Mapping to API endpoint for ASIN {Asin} (not yet cached): {ImageUrl}", asin, imageUrl);
-                    _logger.LogDebug("Initiating background image cache for ASIN {Asin} with URL: {OriginalUrl}", asin, metadata.ImageUrl ?? imageUrl);
-                    _ = _imageCacheService.DownloadAndCacheImageAsync(metadata.ImageUrl ?? imageUrl, asin);
+                    if (!string.IsNullOrWhiteSpace(metadata.ImageUrl))
+                    {
+                        _logger.LogDebug("Initiating background image cache for ASIN {Asin} with URL: {OriginalUrl}", asin, metadata.ImageUrl);
+                        _ = _imageCacheService.DownloadAndCacheImageAsync(metadata.ImageUrl, asin, honorMissingMarker: false);
+                    }
                     _logger.LogDebug("Started background image cache for ASIN {Asin}", asin);
                 }
             }
@@ -332,6 +311,7 @@ public class MetadataConverters
             Description = metadata.Description,
             Publisher = metadata.Publisher,
             Language = metadata.Language ?? fallbackLanguage,
+            LanguageOrigin = metadata.Language != null ? IdentityEvidenceOrigin.ProviderSupplied : IdentityEvidenceOrigin.ContextDerived,
             Runtime = metadata.Runtime,
             Narrator = string.Join(", ", metadata.Narrators ?? new List<string>()),
             Series = metadata.Series,
@@ -404,7 +384,8 @@ public class MetadataConverters
                 var cachedPath = await _imageCacheService.GetCachedImagePathAsync(asin);
                 if (!string.IsNullOrWhiteSpace(cachedPath))
                 {
-                    imageUrl = ApiVersionUtils.BuildImagePath(asin, _requestContextAccessor?.Current?.Path);
+                    var cachedImagePath = ApiVersionUtils.BuildImagePath(asin, _requestContextAccessor?.Current?.Path);
+                    imageUrl = _imageCacheService!.AppendCacheVersion(cachedImagePath, cachedPath);
                     _logger.LogInformation("Using cached image for ASIN {Asin}: {ImageUrl}", asin, imageUrl);
                 }
                 else
@@ -413,8 +394,11 @@ public class MetadataConverters
                     // and avoid external URL failures. Background download will populate cache.
                     imageUrl = ApiVersionUtils.BuildImagePath(asin, _requestContextAccessor?.Current?.Path);
                     _logger.LogDebug("Mapping to API endpoint for ASIN {Asin} (not yet cached): {ImageUrl}", asin, imageUrl);
-                    _logger.LogDebug("Initiating background image cache for ASIN {Asin} with URL: {OriginalUrl}", asin, metadata.ImageUrl ?? imageUrl);
-                    _ = _imageCacheService.DownloadAndCacheImageAsync(metadata.ImageUrl ?? imageUrl, asin);
+                    if (!string.IsNullOrWhiteSpace(metadata.ImageUrl))
+                    {
+                        _logger.LogDebug("Initiating background image cache for ASIN {Asin} with URL: {OriginalUrl}", asin, metadata.ImageUrl);
+                        _ = _imageCacheService.DownloadAndCacheImageAsync(metadata.ImageUrl, asin, honorMissingMarker: false);
+                    }
                     _logger.LogDebug("Started background image cache for ASIN {Asin}", asin);
                 }
             }
@@ -466,6 +450,7 @@ public class MetadataConverters
             Subtitle = metadata.Subtitle,
             Publisher = metadata.Publisher,
             Language = metadata.Language ?? fallbackLanguage,
+            LanguageOrigin = metadata.Language != null ? IdentityEvidenceOrigin.ProviderSupplied : IdentityEvidenceOrigin.ContextDerived,
             Runtime = metadata.Runtime,
             Narrator = string.Join(", ", metadata.Narrators ?? new List<string>()),
             Series = metadata.Series,

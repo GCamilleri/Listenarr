@@ -38,4 +38,4 @@ npm run lint:check
 npm run format:prettier   # writes; format:prettier:check only reports
 ```
 
-If type-check or the tests fail in a way that looks unrelated to your change, check that `fe/node_modules` matches the lockfile. A stale install fails all 89 test files at import and produces spurious type errors. `npm ci` resolves it.
+If type-check or the tests fail in a way that looks unrelated to your change, check that `fe/node_modules` matches the lockfile. A stale install fails every test file at import and produces spurious type errors. `npm ci` resolves it.

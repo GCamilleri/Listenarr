@@ -19,6 +19,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Listenarr.Api.Dtos.ManualImport;
 using Listenarr.Application.Common.Exceptions;
 using Listenarr.Tests.Common;
+using Listenarr.Tests.Builders;
 using Microsoft.EntityFrameworkCore;
 
 namespace Listenarr.Tests.Features.Api.Features.Downloads
@@ -86,10 +87,7 @@ namespace Listenarr.Tests.Features.Api.Features.Downloads
             {
                 Title = "Book",
                 Authors = ["Author"],
-                BasePath = customBasePath,
-                // What makes this base custom is the user having chosen it, not the shape
-                // of the path. Rename and manual import now read the same flag.
-                BasePathIsUserPinned = true
+                BasePath = customBasePath
             };
             var metadata = audiobook.CreateBasicAudioMetadata();
             var item = new ManualImportItemDto
@@ -146,8 +144,10 @@ namespace Listenarr.Tests.Features.Api.Features.Downloads
         {
             var repoMock = new Mock<IAudiobookRepository>();
             repoMock.Setup(r => r.GetByIdAsync(It.IsAny<int>())).ReturnsAsync((int id) => id == book.Id ? book : null);
-            repoMock.Setup(r => r.UpdateAsync(It.IsAny<Audiobook>())).ReturnsAsync(true);
             repoMock.Setup(r => r.GetAllAsync()).ReturnsAsync([book]);
+            repoMock.Setup(r => r.GetByIdSnapshotAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((int id, CancellationToken _) => id == book.Id ? book : null);
+            repoMock.Setup(r => r.UpdateAsync(It.IsAny<Audiobook>())).ReturnsAsync(true);
 
             return repoMock;
         }
@@ -160,6 +160,21 @@ namespace Listenarr.Tests.Features.Api.Features.Downloads
                 .ReturnsAsync(Guid.NewGuid());
 
             return scanMock;
+        }
+
+        private static IAudiobookFileRepository CreateFileRepository(params AudiobookFile[] files)
+        {
+            var repository = new Mock<IAudiobookFileRepository>();
+            repository
+                .Setup(candidate => candidate.GetByAudiobookIdAsync(
+                    It.IsAny<int>(),
+                    It.IsAny<CancellationToken>()))
+                .ReturnsAsync((int audiobookId, CancellationToken _) =>
+                    files.Where(file => file.AudiobookId == audiobookId).ToList());
+            repository
+                .Setup(candidate => candidate.GetAllAsync(It.IsAny<CancellationToken>()))
+                .ReturnsAsync(files.ToList());
+            return repository.Object;
         }
 
         public ManualImportController GetController(
@@ -389,20 +404,6 @@ namespace Listenarr.Tests.Features.Api.Features.Downloads
                     It.IsAny<CancellationToken>()))
                 .ReturnsAsync([]);
 
-            if (audiobookFileRepository == null)
-            {
-                var audiobookFileRepositoryMock = new Mock<IAudiobookFileRepository>();
-                audiobookFileRepositoryMock
-                    .Setup(repository => repository.GetByAudiobookIdAsync(
-                        It.IsAny<int>(),
-                        It.IsAny<CancellationToken>()))
-                    .ReturnsAsync([]);
-                audiobookFileRepositoryMock
-                    .Setup(repository => repository.GetAllAsync(It.IsAny<CancellationToken>()))
-                    .ReturnsAsync([]);
-                audiobookFileRepository = audiobookFileRepositoryMock.Object;
-            }
-
             var moveQueueService = new Mock<IMoveQueueService>();
             moveQueueService.Setup(service => service.EnsureFilesystemMutationAllowedAsync(
                     It.IsAny<int>(),
@@ -430,12 +431,98 @@ namespace Listenarr.Tests.Features.Api.Features.Downloads
                 moveQueueServiceOverride ?? moveQueueService.Object,
                 directoryOwnershipStore,
                 filesystemMutationGate ?? TestLibraryFilesystemReadiness.Ready(),
-                audiobookFileRepository
+                audiobookFileRepository ?? CreateFileRepository()
             );
         }
 
+        [Theory]
+        [InlineData("Different Book", false, true, false)]
+        [InlineData("Different Book", true, true, true)]
+        [InlineData("Target Book", false, true, true)]
+        // The files the library knew about are gone, so there is nothing to mix with.
+        [InlineData("Different Book", false, false, true)]
+        public async Task Start_BookAlreadyHasFiles_NeedsEvidenceOrPermission(
+            string incomingName, bool allowMerge, bool existingFilePresent, bool expectedSuccess)
+        {
+            var root = CreateTempDirectory("listenarr-merge-guard-root");
+            var bookFolder = Path.Join(root, "Author", "Target Book");
+            Directory.CreateDirectory(bookFolder);
+            var existingFile = Path.Join(bookFolder, "existing.m4b");
+            if (existingFilePresent) await File.WriteAllTextAsync(existingFile, "existing");
+            var sourceDir = CreateTempDirectory("listenarr-merge-guard-src");
+            var sourceFile = Path.Join(sourceDir, $"{incomingName}.mp3");
+            await File.WriteAllTextAsync(sourceFile, "incoming");
+            var book = new Audiobook { Id = 301, Title = "Target Book", Authors = ["Author"], BasePath = bookFolder };
+            var controller = GetController(
+                book,
+                new ApplicationSettings { OutputPath = root, FileNamingPattern = "{Title}" },
+                rootFolders: [new RootFolder { Id = 1, Name = "Library", Path = root }],
+                audiobookFileRepository: CreateFileRepository(
+                    new AudiobookFile { Id = 1, AudiobookId = book.Id, Path = existingFile }));
+
+            var action = await controller.Start(new ManualImportRequestDto
+            {
+                Path = sourceDir,
+                Mode = "interactive",
+                Action = FileAction.Copy,
+                AllowMergeIntoExistingAudiobook = allowMerge,
+                Items = [new ManualImportItemDto { FullPath = sourceFile, MatchedAudiobookId = book.Id }]
+            });
+
+            var result = SingleResult(action);
+            Assert.True(expectedSuccess == result.Success, result.Error);
+            Assert.Equal(bookFolder, book.BasePath);
+            if (!expectedSuccess)
+            {
+                Assert.Equal(ManualImportMergeGuard.RefusalWarningCode, result.WarningCode);
+                Assert.Equal([existingFile], Directory.GetFiles(root, "*", SearchOption.AllDirectories));
+            }
+        }
+
         [Fact]
-        public async Task Start_MoveRecoveryCompletedBeforeItemLoop_ReturnsRecoveredSuccessWithoutRepublishing()
+        public async Task Start_BookFolderHoldsAnotherBook_IsRefusedWithoutPublishing()
+        {
+            var root = CreateTempDirectory("listenarr-shared-folder-root");
+            var authorFolder = Path.Join(root, "Author");
+            var otherFile = Path.Join(authorFolder, "Other Book", "other.m4b");
+            Directory.CreateDirectory(Path.GetDirectoryName(otherFile)!);
+            await File.WriteAllTextAsync(otherFile, "other");
+            var sourceDir = CreateTempDirectory("listenarr-shared-folder-src");
+            var sourceFile = Path.Join(sourceDir, "incoming.mp3");
+            await File.WriteAllTextAsync(sourceFile, "incoming");
+            var book = new Audiobook { Id = 302, Title = "Target Book", Authors = ["Author"], BasePath = authorFolder };
+            var controller = GetController(
+                book,
+                new ApplicationSettings { OutputPath = root, FileNamingPattern = "{Title}" },
+                rootFolders: [new RootFolder { Id = 1, Name = "Library", Path = root }],
+                audiobookFileRepository: CreateFileRepository(
+                    new AudiobookFile { Id = 1, AudiobookId = 999, Path = otherFile }));
+
+            var action = await controller.Start(new ManualImportRequestDto
+            {
+                Path = sourceDir,
+                Mode = "interactive",
+                Action = FileAction.Copy,
+                Items = [new ManualImportItemDto { FullPath = sourceFile, MatchedAudiobookId = book.Id }]
+            });
+
+            var result = SingleResult(action);
+            Assert.False(result.Success);
+            Assert.Equal(ManualImportSharedFolderGuard.RefusalWarningCode, result.WarningCode);
+            Assert.Equal([otherFile], Directory.GetFiles(root, "*", SearchOption.AllDirectories));
+        }
+
+        private static ManualImportResultDto SingleResult(Microsoft.AspNetCore.Mvc.ActionResult<object> action)
+        {
+            var ok = Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(action.Result);
+            return Assert.Single(Assert.IsAssignableFrom<IEnumerable<ManualImportResultDto>>(
+                ok.Value!.GetType().GetProperty("results")!.GetValue(ok.Value)));
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task Start_MoveRecoveryCompletedBeforeItemLoop_ReturnsRecoveredSuccessWithoutRepublishing(bool sourceRetained)
         {
             var basePath = CreateTempDirectory(
                 "listenarr-manual-recovery-destination");
@@ -459,14 +546,18 @@ namespace Listenarr.Tests.Features.Api.Features.Downloads
                     It.IsAny<CancellationToken>()))
                 .Returns<int, IReadOnlyCollection<string>, CancellationToken>((_, _, _) =>
                 {
-                    File.Delete(sourceFile);
+                    if (!sourceRetained) File.Delete(sourceFile);
                     return Task.FromResult<IReadOnlyList<FileRegistrationRecoveryReceipt>>(
                     [
                         new FileRegistrationRecoveryReceipt(
                             Guid.NewGuid(),
                             book.Id,
                             sourceFile,
-                            destination)
+                            destination,
+                            SourceRetained: sourceRetained,
+                            SourceLength: 5,
+                            SourceSha256: Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                                System.Text.Encoding.UTF8.GetBytes("audio"))))
                     ]);
                 });
             var capability = new Mock<IFilePublicationSourceCapability>(
@@ -474,9 +565,13 @@ namespace Listenarr.Tests.Features.Api.Features.Downloads
             capability.Setup(service => service.CheckAsync(
                     sourceFile,
                     It.IsAny<CancellationToken>()))
-                .ReturnsAsync(FilePublicationSourceCapabilityResult.Unsupported(
-                    "The source file does not exist.",
-                    FilePublicationSourceCapabilityFailureKind.Missing));
+                .ReturnsAsync(sourceRetained
+                    ? FilePublicationSourceCapabilityResult.SupportedForProof(new FilePublicationSourceProof(
+                        new FileContentProof(5, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                            System.Text.Encoding.UTF8.GetBytes("audio"))))))
+                    : FilePublicationSourceCapabilityResult.Unsupported(
+                        "The source file does not exist.",
+                        FilePublicationSourceCapabilityFailureKind.Missing));
             var fileMover = new Mock<IFileMover>(MockBehavior.Strict);
             var controller = GetController(
                 book,
@@ -523,11 +618,63 @@ namespace Listenarr.Tests.Features.Api.Features.Downloads
                 Assert.IsType<int>(ok.Value!.GetType()
                     .GetProperty("importedCount")!
                     .GetValue(ok.Value)));
-            Assert.False(File.Exists(sourceFile));
+            Assert.Equal(sourceRetained, File.Exists(sourceFile));
             Assert.Equal("audio", await File.ReadAllTextAsync(destination));
+            var payload = System.Text.Json.JsonSerializer.SerializeToElement(ok.Value);
+            Assert.Equal(sourceRetained ? "Retained" : "Retired",
+                payload.GetProperty("results")[0].GetProperty("SourceDisposition").GetString());
             recovery.VerifyAll();
             capability.VerifyAll();
             fileMover.VerifyNoOtherCalls();
+        }
+
+        [Theory]
+        [InlineData("ambiguous")]
+        [InlineData("alternate-spelling")]
+        [InlineData("unrelated-source")]
+        public async Task Start_MissingSourceWithUnusableReceipts_DoesNotGuessRecoveredSuccess(string scenario)
+        {
+            var destinationRoot = CreateTempDirectory("manual-invalid-receipt-destination");
+            var sourceDirectory = CreateTempDirectory("manual-invalid-receipt-source");
+            var source = Path.Join(sourceDirectory, "chapter.mp3");
+            Directory.Delete(sourceDirectory);
+            var destination = Path.Join(destinationRoot, "published.mp3");
+            await File.WriteAllTextAsync(destination, "published-audio");
+            var book = new AudiobookBuilder().WithId(51).WithTitle("Receipt Controls")
+                .WithBasePath(destinationRoot).Build();
+            var receipt = new FileRegistrationRecoveryReceipt(Guid.NewGuid(), book.Id,
+                source, destination, SourceRetained: false);
+            IReadOnlyList<FileRegistrationRecoveryReceipt> receipts = scenario switch
+            {
+                "ambiguous" => [receipt, receipt with { OperationId = Guid.NewGuid() }],
+                "alternate-spelling" => [receipt with { SourcePath = source.Replace("chapter.mp3", "CHAPTER.mp3", StringComparison.Ordinal) }],
+                "unrelated-source" => [receipt with { SourcePath = Path.Join(sourceDirectory, "other.mp3") }],
+                _ => throw new ArgumentOutOfRangeException(nameof(scenario))
+            };
+            var recovery = new Mock<IFileRegistrationRecoveryService>(MockBehavior.Strict);
+            recovery.Setup(service => service.ReconcileAudiobookWithReceiptsAsync(book.Id,
+                    It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(receipts);
+            var mover = new Mock<IFileMover>(MockBehavior.Strict);
+            var capability = new Mock<IFilePublicationSourceCapability>(MockBehavior.Strict);
+            var controller = GetController(book, new ApplicationSettings { OutputPath = destinationRoot },
+                fileMover: mover.Object, filePublicationSourceCapability: capability.Object,
+                registrationRecoveryServiceOverride: recovery.Object);
+
+            var result = await controller.Start(new ManualImportRequestDto
+            {
+                Path = sourceDirectory,
+                Mode = "interactive",
+                Action = FileAction.Move,
+                Items = [new ManualImportItemDto { FullPath = source, MatchedAudiobookId = book.Id }]
+            });
+
+            Assert.IsType<Microsoft.AspNetCore.Mvc.NotFoundObjectResult>(result.Result);
+            Assert.Equal("published-audio", await File.ReadAllTextAsync(destination));
+            Assert.False(Directory.Exists(sourceDirectory));
+            mover.VerifyNoOtherCalls();
+            capability.VerifyNoOtherCalls();
+            recovery.VerifyAll();
         }
 
         [Fact]
@@ -662,6 +809,30 @@ namespace Listenarr.Tests.Features.Api.Features.Downloads
             Assert.Equal("filesystem_initializing", exception.Code);
             Assert.True(File.Exists(sourceFile));
             fileMover.VerifyNoOtherCalls();
+        }
+
+        [Fact]
+        public async Task Start_ChangedExpectedPlacement_BlocksBeforeFilesystemImport()
+        {
+            var root = CreateTempDirectory("listenarr-import-placement-current");
+            var source = CreateTempDirectory("listenarr-import-placement-source");
+            var file = Path.Join(source, "chapter.mp3");
+            await File.WriteAllTextAsync(file, "audio");
+            var book = new Audiobook { Id = 40, Title = "Book", BasePath = root };
+            var mover = new Mock<IFileMover>(MockBehavior.Strict);
+            var controller = GetController(book, new ApplicationSettings { OutputPath = root }, fileMover: mover.Object);
+            var result = await controller.Start(new ManualImportRequestDto
+            {
+                Path = source,
+                Mode = "interactive",
+                Action = FileAction.Move,
+                Items = [new ManualImportItemDto { FullPath = file, MatchedAudiobookId = book.Id,
+                    ExpectedBasePath = Path.Join(root, "previous-placement") }]
+            });
+            var conflict = Assert.IsType<Microsoft.AspNetCore.Mvc.ConflictObjectResult>(result.Result);
+            Assert.Contains("import_destination_changed", System.Text.Json.JsonSerializer.Serialize(conflict.Value), StringComparison.Ordinal);
+            Assert.True(File.Exists(file));
+            mover.VerifyNoOtherCalls();
         }
 
         [Fact]
@@ -871,6 +1042,37 @@ namespace Listenarr.Tests.Features.Api.Features.Downloads
             Assert.Contains(diskFiles, f => f.Equals("Batch Book.mp3", StringComparison.OrdinalIgnoreCase) || f.StartsWith("Batch Book"));
             // Expect at least two files (the second should be suffixed)
             Assert.True(diskFiles.Count >= 2, "Expected at least two files in destination (one suffixed for the collision)");
+        }
+
+        [Fact]
+        public async Task InteractiveManualImport_MissingBasePathWithExistingFile_RequiresRepair()
+        {
+            var outputRoot = CreateTempDirectory("listenarr-manual-legacy-destination");
+            var sourceRoot = CreateTempDirectory("listenarr-manual-legacy-source");
+            var sourceFile = Path.Join(sourceRoot, "chapter.mp3");
+            await File.WriteAllTextAsync(sourceFile, "new audio");
+            var legacyPath = Path.Join(outputRoot, "legacy.mp3");
+            await File.WriteAllTextAsync(legacyPath, "legacy audio");
+            var book = new Audiobook { Id = 421, Title = "Legacy Book", FilePath = legacyPath };
+            var controller = GetController(book, new ApplicationSettings
+            {
+                OutputPath = outputRoot,
+                FolderNamingPattern = "{Author}/{Title}",
+                FileNamingPattern = "{Title}"
+            });
+            var result = await controller.Start(new ManualImportRequestDto
+            {
+                Path = sourceRoot,
+                Mode = "interactive",
+                Action = FileAction.Copy,
+                Items = [new ManualImportItemDto { FullPath = sourceFile, MatchedAudiobookId = book.Id }]
+            });
+            var ok = Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(result.Result);
+            Assert.Contains("repair its placement", System.Text.Json.JsonSerializer.Serialize(ok.Value));
+            Assert.Null(book.BasePath);
+            Assert.Equal(legacyPath, Assert.Single(Directory.GetFiles(outputRoot, "*.mp3", SearchOption.AllDirectories)));
+            Assert.Equal("legacy audio", await File.ReadAllTextAsync(legacyPath));
+            Assert.Equal("new audio", await File.ReadAllTextAsync(sourceFile));
         }
 
         [Fact]
@@ -1600,17 +1802,12 @@ namespace Listenarr.Tests.Features.Api.Features.Downloads
                 .Select(Path.GetFileName)
                 .ToList();
 
-            // This book has no author, and every naming flow now renders {Author} as
-            // "Unknown Author" rather than stripping the token. Manual import used to omit
-            // the variable entirely and drop the folder, which is what made an import land
-            // somewhere organize would immediately move it away from.
-            var authorFolder = Path.Join(basePath, "Unknown Author");
             Assert.Contains("Ordered Book-01.mp3", diskFiles);
             Assert.Contains("Ordered Book-02.mp3", diskFiles);
             Assert.Contains("Ordered Book-10.mp3", diskFiles);
-            Assert.Equal("one", await File.ReadAllTextAsync(Path.Join(authorFolder, "Ordered Book-01.mp3")));
-            Assert.Equal("two", await File.ReadAllTextAsync(Path.Join(authorFolder, "Ordered Book-02.mp3")));
-            Assert.Equal("ten", await File.ReadAllTextAsync(Path.Join(authorFolder, "Ordered Book-10.mp3")));
+            Assert.Equal("one", await File.ReadAllTextAsync(Path.Join(basePath, "Ordered Book-01.mp3")));
+            Assert.Equal("two", await File.ReadAllTextAsync(Path.Join(basePath, "Ordered Book-02.mp3")));
+            Assert.Equal("ten", await File.ReadAllTextAsync(Path.Join(basePath, "Ordered Book-10.mp3")));
         }
 
         [Fact]
@@ -1668,7 +1865,9 @@ namespace Listenarr.Tests.Features.Api.Features.Downloads
             var outputRoot = CreateTempDirectory("listenarr-manual-scan-root");
             var srcDir = CreateTempDirectory("listenarr-manual-scan-src");
 
-            var book = new Audiobook { Id = 222, Title = "Jack of Shadows", Authors = new System.Collections.Generic.List<string> { "Roger Zelazny" }, BasePath = outputRoot };
+            // Missing placement is initialized from the naming pattern. An
+            // explicitly stored library root would instead be a flat placement.
+            var book = new Audiobook { Id = 222, Title = "Jack of Shadows", Authors = new System.Collections.Generic.List<string> { "Roger Zelazny" } };
 
             var disc1 = Path.Join(srcDir, "Disc 1.mp3");
             var disc2 = Path.Join(srcDir, "Disc 2.mp3");
@@ -1709,7 +1908,6 @@ namespace Listenarr.Tests.Features.Api.Features.Downloads
                     command.Audiobook.Id == book.Id
                     && command.Path == expectedScanPath
                     && command.PathIdentity.HasValue
-                    && command.PhysicalIdentity.HasValue
                     && !command.IsAuthoritativeScope)), Times.Once);
             repoMock.Verify(
                 repository => repository.UpdateAsync(It.IsAny<Audiobook>()),
@@ -2252,7 +2450,7 @@ namespace Listenarr.Tests.Features.Api.Features.Downloads
         }
 
         [Fact]
-        public async Task InteractiveManualImport_AsinTagFailureAfterMove_RemainsSuccessful()
+        public async Task InteractiveManualImport_AsinTagDeferredAfterJournalMove_RemainsSuccessful()
         {
             var destinationRoot = CreateTempDirectory(
                 "listenarr-manual-asin-tag-dest");
@@ -2316,7 +2514,9 @@ namespace Listenarr.Tests.Features.Api.Features.Downloads
                     .GetValue(payload)));
             var results = Assert.IsAssignableFrom<IEnumerable<ManualImportResultDto>>(
                 payload.GetType().GetProperty("results")!.GetValue(payload));
-            Assert.True(Assert.Single(results).Success);
+            var imported = Assert.Single(results);
+            Assert.True(imported.Success);
+            Assert.Contains("ASIN tagging was deferred", imported.Warning);
             Assert.False(File.Exists(source));
             Assert.Equal(
                 "audio",
@@ -2324,7 +2524,7 @@ namespace Listenarr.Tests.Features.Api.Features.Downloads
                     Path.Join(destinationRoot, "Tagged Book.mp3")));
             metadata.Verify(service => service.WriteAsinTagAsync(
                 It.IsAny<IAudiobookFileRegistrationLease>(),
-                book.Asin), Times.Once);
+                book.Asin), Times.Never);
             metadata.Verify(service => service.WriteAsinTagAsync(
                 It.IsAny<string>(),
                 It.IsAny<string>()), Times.Never);
@@ -2536,7 +2736,6 @@ namespace Listenarr.Tests.Features.Api.Features.Downloads
                     command.Audiobook.Id == book.Id
                     && command.Path == basePath
                     && command.PathIdentity.HasValue
-                    && command.PhysicalIdentity.HasValue
                     && !command.IsAuthoritativeScope)), Times.Once);
         }
 
@@ -2780,6 +2979,7 @@ namespace Listenarr.Tests.Features.Api.Features.Downloads
             repoMock.Setup(r => r.GetByIdAsync(firstBook.Id)).ReturnsAsync(firstBook);
             repoMock.Setup(r => r.GetByIdAsync(secondBook.Id)).ReturnsAsync(secondBook);
             repoMock.Setup(r => r.UpdateAsync(It.IsAny<Audiobook>())).ReturnsAsync(true);
+            repoMock.Setup(r => r.GetAllAsync()).ReturnsAsync([firstBook, secondBook]);
 
             var attemptedDestinations = new List<string>();
             var callCount = 0;
@@ -3280,302 +3480,6 @@ namespace Listenarr.Tests.Features.Api.Features.Downloads
             scanQueue.VerifyNoOtherCalls();
         }
 
-        private static IAudiobookFileRepository CreateFileRepository(
-            params AudiobookFile[] files)
-        {
-            var repository = new Mock<IAudiobookFileRepository>();
-            repository
-                .Setup(candidate => candidate.GetByAudiobookIdAsync(
-                    It.IsAny<int>(),
-                    It.IsAny<CancellationToken>()))
-                .ReturnsAsync((int audiobookId, CancellationToken _) =>
-                    files.Where(file => file.AudiobookId == audiobookId).ToList());
-            repository
-                .Setup(candidate => candidate.GetAllAsync(It.IsAny<CancellationToken>()))
-                .ReturnsAsync(files.ToList());
-            return repository.Object;
-        }
-
-        private static ManualImportResultDto SingleResult(
-            Microsoft.AspNetCore.Mvc.ActionResult<object> action)
-        {
-            var ok = Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(action.Result);
-            Assert.NotNull(ok.Value);
-            var payload = ok.Value!;
-            var returnedResults = Assert.IsAssignableFrom<IEnumerable<ManualImportResultDto>>(
-                payload.GetType().GetProperty("results")!.GetValue(payload));
-            return Assert.Single(returnedResults);
-        }
-
-        [Fact]
-        public async Task InteractiveManualImport_AudiobookOwnsFilesInAnotherFolder_IsRefusedWithoutMutating()
-        {
-            var root = CreateTempDirectory("listenarr-manual-merge-root");
-            var ownedFolder = Path.Join(root, "Author", "Owned Book");
-            Directory.CreateDirectory(ownedFolder);
-            var ownedFile = Path.Join(ownedFolder, "owned.m4b");
-            await File.WriteAllTextAsync(ownedFile, "owned");
-            var sourceDir = CreateTempDirectory("listenarr-manual-merge-src");
-            var sourceFile = Path.Join(sourceDir, "incoming.mp3");
-            await File.WriteAllTextAsync(sourceFile, "incoming");
-
-            var book = new Audiobook
-            {
-                Id = 301,
-                Title = "Different Book",
-                Authors = ["Author"],
-                BasePath = root
-            };
-            var fileMover = new Mock<IFileMover>(MockBehavior.Strict);
-            var controller = GetController(
-                book,
-                new ApplicationSettings
-                {
-                    OutputPath = root,
-                    FolderNamingPattern = "{Author}/{Title}",
-                    FileNamingPattern = "{Title}"
-                },
-                fileMover: fileMover.Object,
-                rootFolders: [new RootFolder { Id = 1, Name = "Library", Path = root }],
-                audiobookFileRepository: CreateFileRepository(new AudiobookFile
-                {
-                    Id = 1,
-                    AudiobookId = book.Id,
-                    Path = ownedFile
-                }));
-
-            var action = await controller.Start(new ManualImportRequestDto
-            {
-                Path = sourceDir,
-                Mode = "interactive",
-                Action = FileAction.Copy,
-                Items =
-                [
-                    new ManualImportItemDto
-                    {
-                        FullPath = sourceFile,
-                        MatchedAudiobookId = book.Id
-                    }
-                ]
-            });
-
-            var result = SingleResult(action);
-            Assert.False(result.Success);
-            Assert.Equal(
-                ManualImportMergeGuard.RefusalWarningCode,
-                result.WarningCode);
-            Assert.Equal(root, book.BasePath);
-            Assert.Equal(
-                [ownedFile],
-                Directory.GetFiles(root, "*", SearchOption.AllDirectories));
-            fileMover.VerifyNoOtherCalls();
-        }
-
-        [Fact]
-        public async Task InteractiveManualImport_AllowMergeFlag_ProceedsWhenAudiobookOwnsFilesElsewhere()
-        {
-            var root = CreateTempDirectory("listenarr-manual-merge-allow-root");
-            var ownedFolder = Path.Join(root, "Author", "Owned Book");
-            Directory.CreateDirectory(ownedFolder);
-            var ownedFile = Path.Join(ownedFolder, "owned.m4b");
-            await File.WriteAllTextAsync(ownedFile, "owned");
-            var sourceDir = CreateTempDirectory("listenarr-manual-merge-allow-src");
-            var sourceFile = Path.Join(sourceDir, "incoming.mp3");
-            await File.WriteAllTextAsync(sourceFile, "incoming");
-
-            var book = new Audiobook
-            {
-                Id = 302,
-                Title = "Different Book",
-                Authors = ["Author"],
-                BasePath = root
-            };
-            var controller = GetController(
-                book,
-                new ApplicationSettings
-                {
-                    OutputPath = root,
-                    FolderNamingPattern = "{Author}/{Title}",
-                    FileNamingPattern = "{Title}"
-                },
-                rootFolders: [new RootFolder { Id = 1, Name = "Library", Path = root }],
-                audiobookFileRepository: CreateFileRepository(new AudiobookFile
-                {
-                    Id = 1,
-                    AudiobookId = book.Id,
-                    Path = ownedFile
-                }));
-
-            var action = await controller.Start(new ManualImportRequestDto
-            {
-                Path = sourceDir,
-                Mode = "interactive",
-                Action = FileAction.Copy,
-                AllowMergeIntoExistingAudiobook = true,
-                Items =
-                [
-                    new ManualImportItemDto
-                    {
-                        FullPath = sourceFile,
-                        MatchedAudiobookId = book.Id
-                    }
-                ]
-            });
-
-            var result = SingleResult(action);
-            Assert.True(result.Success);
-            Assert.NotEqual(
-                ManualImportMergeGuard.RefusalWarningCode,
-                result.WarningCode);
-        }
-
-        [Fact]
-        public async Task InteractiveManualImport_PlannedBaseUnrelatedToExistingFiles_DoesNotRewriteBasePath()
-        {
-            // The audiobook points at the root folder, which is what a move-mode add used to
-            // leave behind, and already tracks a file in a folder the plan has nothing to do
-            // with. Before the guard, this import rewrote BasePath to the planned folder and
-            // folded both books into one entity.
-            var root = CreateTempDirectory("listenarr-manual-base-guard-root");
-            var ownedFolder = Path.Join(root, "Existing", "Tracked Folder");
-            Directory.CreateDirectory(ownedFolder);
-            var ownedFile = Path.Join(ownedFolder, "owned.m4b");
-            await File.WriteAllTextAsync(ownedFile, "owned");
-            var sourceDir = CreateTempDirectory("listenarr-manual-base-guard-src");
-            var sourceFile = Path.Join(sourceDir, "incoming.mp3");
-            await File.WriteAllTextAsync(sourceFile, "incoming");
-
-            var book = new Audiobook
-            {
-                Id = 303,
-                Title = "Planned Elsewhere",
-                Authors = ["Author"],
-                BasePath = root
-            };
-            var controller = GetController(
-                book,
-                new ApplicationSettings
-                {
-                    OutputPath = root,
-                    FolderNamingPattern = "{Author}/{Title}",
-                    FileNamingPattern = "{Title}"
-                },
-                rootFolders: [new RootFolder { Id = 1, Name = "Library", Path = root }],
-                audiobookFileRepository: CreateFileRepository(new AudiobookFile
-                {
-                    Id = 1,
-                    AudiobookId = book.Id,
-                    Path = ownedFile
-                }));
-
-            var action = await controller.Start(new ManualImportRequestDto
-            {
-                Path = sourceDir,
-                Mode = "interactive",
-                Action = FileAction.Copy,
-                Items =
-                [
-                    new ManualImportItemDto
-                    {
-                        FullPath = sourceFile,
-                        MatchedAudiobookId = book.Id
-                    }
-                ]
-            });
-
-            var result = SingleResult(action);
-            Assert.False(result.Success);
-            Assert.Equal(root, book.BasePath);
-            Assert.Equal(
-                [ownedFile],
-                Directory.GetFiles(root, "*", SearchOption.AllDirectories));
-        }
-
-        [Fact]
-        public async Task GeneratePathAsync_CustomBaseIsAncestorOfAnotherAudiobook_IsRefused()
-        {
-            var sharedParent = CreateTempDirectory("listenarr-manual-shared-parent");
-            var otherBookFolder = Path.Join(sharedParent, "Other Book");
-            var settings = new ApplicationSettings
-            {
-                OutputPath = CreateTempDirectory("listenarr-manual-shared-output"),
-                FolderNamingPattern = "{Author}/{Title}",
-                FileNamingPattern = "{Title}"
-            };
-            var audiobook = new Audiobook
-            {
-                Title = "Book",
-                Authors = ["Author"],
-                BasePath = sharedParent
-            };
-            var planner = new ManualImportPathPlanner(new FileNamingService(
-                Mock.Of<IConfigurationService>(),
-                NullLogger<FileNamingService>.Instance));
-
-            var plan = await planner.GeneratePathAsync(
-                audiobook,
-                audiobook.CreateBasicAudioMetadata(),
-                new ManualImportItemDto
-                {
-                    FullPath = Path.Join(sharedParent, "incoming.m4b"),
-                    MatchedAudiobookId = 1
-                },
-                sharedParent,
-                [],
-                settings,
-                FileSystemPathSemantics.CurrentHostDefault,
-                isMultiFile: false,
-                otherAudiobookManagedPathsProvider: () =>
-                    Task.FromResult<IReadOnlyCollection<string?>>([otherBookFolder]));
-
-            Assert.True(plan.IsRefused);
-            Assert.Equal(
-                ManualImportSharedFolderGuard.RefusalWarningCode,
-                plan.RefusalCode);
-        }
-
-        [Fact]
-        public async Task GeneratePathAsync_CustomBaseWithNoOtherAudiobooksInside_IsPlannedNormally()
-        {
-            var bookFolder = CreateTempDirectory("listenarr-manual-exclusive-folder");
-            var siblingFolder = CreateTempDirectory("listenarr-manual-exclusive-sibling");
-            var settings = new ApplicationSettings
-            {
-                OutputPath = CreateTempDirectory("listenarr-manual-exclusive-output"),
-                FolderNamingPattern = "{Author}/{Title}",
-                FileNamingPattern = "{Title}"
-            };
-            var audiobook = new Audiobook
-            {
-                Title = "Book",
-                Authors = ["Author"],
-                BasePath = bookFolder
-            };
-            var planner = new ManualImportPathPlanner(new FileNamingService(
-                Mock.Of<IConfigurationService>(),
-                NullLogger<FileNamingService>.Instance));
-
-            var plan = await planner.GeneratePathAsync(
-                audiobook,
-                audiobook.CreateBasicAudioMetadata(),
-                new ManualImportItemDto
-                {
-                    FullPath = Path.Join(bookFolder, "incoming.m4b"),
-                    MatchedAudiobookId = 1
-                },
-                bookFolder,
-                [],
-                settings,
-                FileSystemPathSemantics.CurrentHostDefault,
-                isMultiFile: false,
-                otherAudiobookManagedPathsProvider: () =>
-                    Task.FromResult<IReadOnlyCollection<string?>>([siblingFolder]));
-
-            Assert.False(plan.IsRefused);
-            Assert.Equal(Path.Join(bookFolder, "Book.m4b"), plan.DestinationPath);
-            Assert.Equal(bookFolder, plan.AudiobookBasePath);
-        }
-
         private sealed class ControllableRegistrationLease(
             IAudiobookFileRegistrationLease inner) :
             IAudiobookFileRegistrationLease
@@ -3652,5 +3556,288 @@ namespace Listenarr.Tests.Features.Api.Features.Downloads
                 return inner.ResolveAsync(fullPath, mode, cancellationToken);
             }
         }
+
+        // Listenarr#890 / #995. A bare .mp4 is an ambiguous container: the same extension carries
+        // audiobooks and films, so the extension alone cannot decide and the library scanner,
+        // which cannot afford a probe per file, deliberately still refuses it. Manual import can
+        // afford one probe per user-selected item, so it probes and admits audio-only content.
+        // Every test below is paired with a control that differs in exactly one input and has to
+        // come out the other way, because "the import succeeded" on its own would also be the
+        // observable if the gate had been removed entirely.
+        private sealed record AmbiguousContainerImport(
+            Microsoft.AspNetCore.Mvc.OkObjectResult Ok,
+            ManualImportResultDto Result,
+            string SourceFile,
+            string BasePath,
+            int ProbeCalls);
+
+        private async Task<AmbiguousContainerImport> ImportSingleFileAsync(
+            string fileName,
+            AudioMetadata probedMetadata,
+            int audiobookId)
+        {
+            var basePath = CreateTempDirectory("listenarr-ambiguous-destination");
+            var sourceDirectory = CreateTempDirectory("listenarr-ambiguous-source");
+            var sourceFile = Path.Join(sourceDirectory, fileName);
+            await File.WriteAllTextAsync(sourceFile, "container bytes");
+            var book = new Audiobook
+            {
+                Id = audiobookId,
+                Title = "Ambiguous Container Book",
+                BasePath = basePath
+            };
+            var metadataMock = new Mock<IMetadataService>();
+            var controller = GetController(
+                book,
+                new ApplicationSettings
+                {
+                    OutputPath = basePath,
+                    FolderNamingPattern = "",
+                    FileNamingPattern = "{Title}"
+                },
+                rootFolders:
+                [
+                    new RootFolder
+                    {
+                        Id = 1,
+                        Name = "Destination",
+                        Path = basePath,
+                        CaseSensitivityMode = FileSystemCaseSensitivityMode.Auto
+                    }
+                ],
+                metadataMock: metadataMock);
+
+            // Registered last on purpose. GetController installs a catch-all ExtractFileMetadataAsync
+            // setup, and Moq resolves a call against the most recently registered matching setup.
+            // The call is counted because the count is the observable that says the admission gate
+            // ran: path planning extracts metadata for every import, so one call is what happened
+            // before this change, and a second call on the same path is the gate consulting the
+            // probe ahead of planning.
+            var probeCalls = 0;
+            metadataMock
+                .Setup(service => service.ExtractFileMetadataAsync(sourceFile))
+                .ReturnsAsync(() =>
+                {
+                    probeCalls++;
+                    return probedMetadata;
+                });
+
+            var action = await controller.Start(new ManualImportRequestDto
+            {
+                Path = sourceDirectory,
+                Mode = "interactive",
+                Action = FileAction.Move,
+                Items =
+                [
+                    new ManualImportItemDto
+                    {
+                        FullPath = sourceFile,
+                        MatchedAudiobookId = book.Id
+                    }
+                ]
+            });
+
+            var ok = Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(action.Result);
+            var results = Assert.IsAssignableFrom<IEnumerable<ManualImportResultDto>>(
+                ok.Value!.GetType().GetProperty("results")!.GetValue(ok.Value));
+            return new AmbiguousContainerImport(
+                ok,
+                Assert.Single(results),
+                sourceFile,
+                basePath,
+                probeCalls);
+        }
+
+        private static int ImportedCount(Microsoft.AspNetCore.Mvc.OkObjectResult ok) =>
+            Assert.IsType<int>(ok.Value!.GetType()
+                .GetProperty("importedCount")!
+                .GetValue(ok.Value));
+
+        private static AudioMetadata MapFfprobe(string ffprobeJson, string publicPath)
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(ffprobeJson);
+            return Listenarr.Infrastructure.Ffmpeg.Metadata.FfprobeMetadataMapper.Map(
+                document.RootElement.Clone(),
+                publicPath);
+        }
+
+        [Fact]
+        [Trait("Scenario", "AmbiguousContainerManualImport")]
+        public async Task Start_AudioOnlyMp4_MovesAndRegistersTheFile()
+        {
+            Assert.False(FileUtils.IsAudioFile("Target Book.mp4"));
+
+            var import = await ImportSingleFileAsync(
+                "Target Book.mp4",
+                new AudioMetadata
+                {
+                    Title = "Ambiguous Container Book",
+                    Format = "aac",
+                    HasAudioStream = true,
+                    HasVideoStream = false
+                },
+                audiobookId: 8901);
+
+            Assert.True(import.Result.Success, import.Result.Error);
+            Assert.Equal(1, ImportedCount(import.Ok));
+            Assert.False(File.Exists(import.SourceFile));
+            Assert.NotNull(import.Result.DestinationPath);
+            Assert.True(File.Exists(import.Result.DestinationPath));
+            // The destination keeps the source container extension rather than being renamed to
+            // an accepted one, because nothing was transcoded.
+            Assert.Equal(".mp4", Path.GetExtension(import.Result.DestinationPath));
+            // The gate consulted the probe and then planning consulted it again. One call would
+            // mean the container was admitted on its extension, which is the behaviour this
+            // change exists to avoid.
+            Assert.Equal(2, import.ProbeCalls);
+        }
+
+        // The control for the case above. One input differs, a playable video stream, and the
+        // verdict has to flip. It also pins that the refusal happens before any filesystem
+        // mutation: the source is still where the user left it and nothing was written to the
+        // library folder, which is what separates this gate from failing late at registration.
+        [Fact]
+        [Trait("Scenario", "AmbiguousContainerManualImport")]
+        public async Task Start_VideoBearingMp4_IsRefusedBeforeAnyFilesystemMutation()
+        {
+            var import = await ImportSingleFileAsync(
+                "Target Film.mp4",
+                new AudioMetadata
+                {
+                    Title = "Ambiguous Container Book",
+                    Format = "aac",
+                    HasAudioStream = true,
+                    HasVideoStream = true
+                },
+                audiobookId: 8902);
+
+            Assert.False(import.Result.Success);
+            Assert.Equal(0, ImportedCount(import.Ok));
+            Assert.Equal(
+                "The file carries video, so it was not imported as an audiobook.",
+                import.Result.Error);
+            Assert.True(File.Exists(import.SourceFile));
+            Assert.Empty(Directory.GetFiles(import.BasePath, "*", SearchOption.AllDirectories));
+            // Exactly one probe: the gate's. Planning never ran, which is why nothing was written.
+            Assert.Equal(1, import.ProbeCalls);
+        }
+
+        // The second control. An .mp4 with no audio stream at all is refused too, and with a
+        // different reason, so the two refusals are distinguishable in the UI. #890's
+        // characterization tests pin that an empty .mp4 fixture blocks import; this is the same
+        // outcome reached through the new gate rather than through the extension check.
+        [Fact]
+        [Trait("Scenario", "AmbiguousContainerManualImport")]
+        public async Task Start_Mp4WithNoAudioStream_IsRefused()
+        {
+            var import = await ImportSingleFileAsync(
+                "Target Silence.mp4",
+                new AudioMetadata
+                {
+                    Title = "Ambiguous Container Book",
+                    Format = "mov,mp4,m4a,3gp,3g2,mj2",
+                    HasAudioStream = false,
+                    HasVideoStream = false
+                },
+                audiobookId: 8903);
+
+            Assert.False(import.Result.Success);
+            Assert.Equal(0, ImportedCount(import.Ok));
+            Assert.Equal("The file carries no audio stream.", import.Result.Error);
+            Assert.True(File.Exists(import.SourceFile));
+        }
+
+        // Cover art, run through the real ffprobe mapper rather than a hand-built AudioMetadata,
+        // because the whole risk in this design is that ffprobe reports embedded artwork as a
+        // codec_type=video stream. If attached_pic were ignored anywhere in the chain this would
+        // refuse, and so would most real audiobooks. The control is the test below, which is the
+        // identical JSON with attached_pic flipped to 0.
+        [Fact]
+        [Trait("Scenario", "AmbiguousContainerManualImport")]
+        public async Task Start_Mp4WithCoverArtOnly_MovesAndRegistersTheFile()
+        {
+            const string coverArtJson = """
+                {
+                  "format": { "format_name": "mov,mp4,m4a,3gp,3g2,mj2", "duration": "3600.0" },
+                  "streams": [
+                    { "codec_type": "audio", "codec_name": "aac", "channels": 2, "sample_rate": "44100" },
+                    { "codec_type": "video", "codec_name": "mjpeg", "disposition": { "attached_pic": 1 } }
+                  ]
+                }
+                """;
+            var probed = MapFfprobe(coverArtJson, "Target Book With Cover.mp4");
+            Assert.True(probed.HasAudioStream);
+            Assert.False(probed.HasVideoStream);
+
+            var import = await ImportSingleFileAsync(
+                "Target Book With Cover.mp4",
+                probed,
+                audiobookId: 8904);
+
+            Assert.True(import.Result.Success, import.Result.Error);
+            Assert.Equal(1, ImportedCount(import.Ok));
+            Assert.False(File.Exists(import.SourceFile));
+            Assert.True(File.Exists(import.Result.DestinationPath));
+            Assert.Equal(2, import.ProbeCalls);
+        }
+
+        [Fact]
+        [Trait("Scenario", "AmbiguousContainerManualImport")]
+        public async Task Start_Mp4WithRealVideoStreamFromProbe_IsRefused()
+        {
+            const string playableVideoJson = """
+                {
+                  "format": { "format_name": "mov,mp4,m4a,3gp,3g2,mj2", "duration": "3600.0" },
+                  "streams": [
+                    { "codec_type": "audio", "codec_name": "aac", "channels": 2, "sample_rate": "44100" },
+                    { "codec_type": "video", "codec_name": "mjpeg", "disposition": { "attached_pic": 0 } }
+                  ]
+                }
+                """;
+            var probed = MapFfprobe(playableVideoJson, "Target Film From Probe.mp4");
+            Assert.True(probed.HasAudioStream);
+            Assert.True(probed.HasVideoStream);
+
+            var import = await ImportSingleFileAsync(
+                "Target Film From Probe.mp4",
+                probed,
+                audiobookId: 8905);
+
+            Assert.False(import.Result.Success);
+            Assert.Equal(0, ImportedCount(import.Ok));
+            Assert.True(File.Exists(import.SourceFile));
+        }
+
+        // The regression control for the fourteen accepted extensions. The probe result here is
+        // the one that refuses an .mp4 two tests up, no audio stream and no video stream, and an
+        // .m4b still imports on it, because an always-audio extension never reaches the content
+        // gate. This is what pins that the change is additive: it cannot make an extension that
+        // imports today stop importing, whatever a probe says or fails to say about it.
+        [Fact]
+        [Trait("Scenario", "AmbiguousContainerManualImport")]
+        public async Task Start_AcceptedExtensionWithNoProbedStreams_StillImports()
+        {
+            Assert.True(FileUtils.IsAudioFile("Target Book.m4b"));
+
+            var import = await ImportSingleFileAsync(
+                "Target Book.m4b",
+                new AudioMetadata
+                {
+                    Title = "Ambiguous Container Book",
+                    Format = "m4b",
+                    HasAudioStream = false,
+                    HasVideoStream = false
+                },
+                audiobookId: 8906);
+
+            Assert.True(import.Result.Success, import.Result.Error);
+            Assert.Equal(1, ImportedCount(import.Ok));
+            Assert.False(File.Exists(import.SourceFile));
+            Assert.Equal(".m4b", Path.GetExtension(import.Result.DestinationPath));
+            // One probe, planning's. An accepted extension never reaches the gate, so the import
+            // does not pay for a second extraction and cannot be refused by a probe result.
+            Assert.Equal(1, import.ProbeCalls);
+        }
+
     }
 }

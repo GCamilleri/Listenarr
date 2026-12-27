@@ -21,19 +21,20 @@ using Microsoft.Extensions.Logging;
 
 namespace Listenarr.Application.Downloads.Submission
 {
-    public class DownloadService(
+    public partial class DownloadService(
         IAudiobookRepository audiobookRepository,
         IConfigurationService configurationService,
         IDownloadRepository downloadRepository,
         ILogger<DownloadService> logger,
-        IQualityProfileService qualityProfileService,
         ISearchService searchService,
+        IAutomaticSearchScoringService automaticScoring,
         IDownloadClientGateway clientGateway,
         IDownloadQueueService downloadQueueService,
         INotificationService notificationService,
         IHubBroadcaster hubBroadcaster,
         IDownloadHistoryService downloadHistoryService,
         DownloadClientSelector downloadClientSelector,
+        IBlocklistService blocklistService,
         DownloadCachedTorrentStore cachedTorrentStore,
         IDownloadSubmissionPreparer submissionPreparer,
         DirectDownloadWorkflow directDownloadWorkflow,
@@ -84,14 +85,14 @@ namespace Listenarr.Application.Downloads.Submission
             }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
             {
-                logger.LogError(ex, "Error during TestDownloadClientAsync for client {ClientId}", LogRedaction.SanitizeText(client.Id ?? client.Name ?? client.Type));
-                return (false, ex.Message, client);
+                logger.LogError("Error during TestDownloadClientAsync for client {ClientId}. Failure={Failure}", LogRedaction.SanitizeText(client.Id ?? client.Name ?? client.Type), ExceptionLogDiagnostics.Describe(ex));
+                return (false, "Failed to test download client connection", client);
             }
         }
 
         public async Task<string?> ReprocessDownloadAsync(string downloadId)
         {
-            logger.LogInformation("ReprocessDownloadAsync called for {DownloadId}", LogRedaction.SanitizeText(downloadId));
+            logger.LogInformation("ReprocessDownloadAsync called");
 
             // Placeholder: return null to indicate no job was created.
             // Concrete implementation should enqueue a reprocess job and return its ID.
@@ -117,113 +118,6 @@ namespace Listenarr.Application.Downloads.Submission
             return await Task.FromResult(new List<ReprocessResult>());
         }
 
-        public async Task<SearchAndDownloadResult> SearchAndDownloadAsync(int audiobookId)
-        {
-            // Get the audiobook
-            var audiobook = await audiobookRepository.GetByIdAsync(audiobookId);
-            if (audiobook == null)
-            {
-                return new SearchAndDownloadResult
-                {
-                    Success = false,
-                    Message = "Audiobook not found"
-                };
-            }
-
-            if (audiobook.QualityProfile == null)
-            {
-                logger.LogWarning("Audiobook '{Title}' has no quality profile assigned", audiobook.Title);
-                return new SearchAndDownloadResult
-                {
-                    Success = false,
-                    Message = "Audiobook has no quality profile assigned"
-                };
-            }
-
-            // Build search query from audiobook metadata
-            var searchQuery = DownloadSearchQueryBuilder.Build(audiobook);
-            logger.LogInformation("Searching for audiobook '{Title}' with query: {Query}", LogRedaction.SanitizeText(audiobook.Title), LogRedaction.SanitizeText(searchQuery));
-
-            // Search using the working search service. This is an automatic search (triggered
-            // by the background/manual 'search-and-download' endpoint), so set isAutomaticSearch
-            // to true to ensure only indexers are queried (no Amazon/Audible scraping).
-            var searchResults = await searchService.SearchAsync(searchQuery, isAutomaticSearch: true);
-
-            if (searchResults == null || !searchResults.Any())
-            {
-                return new SearchAndDownloadResult
-                {
-                    Success = false,
-                    Message = "No search results found"
-                };
-            }
-
-            // Score results against quality profile
-            var scoredResults = await qualityProfileService.ScoreSearchResults(searchResults, audiobook.QualityProfile);
-
-            // Log all scored results for debugging
-            logger.LogInformation("Scored {Count} search results for audiobook '{Title}':", scoredResults.Count, LogRedaction.SanitizeText(audiobook.Title));
-            foreach (var scoredResult in scoredResults.OrderByDescending(s => s.TotalScore))
-            {
-                var status = scoredResult.IsRejected ? "REJECTED" : (scoredResult.TotalScore > 0 ? "ACCEPTABLE" : "LOW SCORE");
-                logger.LogInformation("  [{Status}] Score: {Score} | Title: {Title} | Source: {Source} | Size: {Size}MB | Seeders: {Seeders} | Quality: {Quality}",
-                    status, scoredResult.TotalScore, LogRedaction.SanitizeText(scoredResult.SearchResult.Title), LogRedaction.SanitizeText(scoredResult.SearchResult.Source),
-                    scoredResult.SearchResult.Size / 1024 / 1024, scoredResult.SearchResult.Seeders, scoredResult.SearchResult.Quality);
-                if (scoredResult.IsRejected && scoredResult.RejectionReasons.Any())
-                {
-                    logger.LogInformation("    Rejection reasons: {Reasons}", string.Join(", ", scoredResult.RejectionReasons));
-                }
-            }
-
-            // Only consider non-rejected, score > 0 results
-            var topResult = scoredResults
-                .Where(s => !s.IsRejected && s.TotalScore > 0)
-                .OrderByDescending(s => s.TotalScore)
-                .FirstOrDefault();
-
-            if (topResult == null)
-            {
-                logger.LogWarning("No acceptable search results found for audiobook '{Title}' after quality filtering", audiobook.Title);
-                return new SearchAndDownloadResult
-                {
-                    Success = false,
-                    Message = "No acceptable search results found"
-                };
-            }
-
-            // Assign score to SearchResult
-            topResult.SearchResult.Score = topResult.TotalScore;
-
-            var candidate = TrustedDownloadCandidateFactory.Create(topResult.SearchResult);
-            var isTorrent = candidate.SourceDescriptor.Protocol == DownloadProtocol.Torrent;
-            var downloadClientId = await downloadClientSelector.GetAppropriateDownloadClientAsync(isTorrent);
-
-            if (downloadClientId == null)
-            {
-                logger.LogWarning("No suitable download client found for type: {Type}", isTorrent ? "Torrent" : "NZB");
-                return new SearchAndDownloadResult
-                {
-                    Success = false,
-                    Message = $"No suitable download client found for {(isTorrent ? "torrent" : "NZB")} results"
-                };
-            }
-
-            // Send to download client with audiobookId for proper metadata linking
-            var downloadId2 = await SendToDownloadClientAsync(candidate, downloadClientId, audiobookId);
-
-            // Log to history
-            await LogDownloadHistory(audiobook, "Search", topResult.SearchResult);
-
-            return new SearchAndDownloadResult
-            {
-                Success = true,
-                Message = $"Successfully sent to download client",
-                DownloadId = downloadId2,
-                IndexerUsed = "Search",
-                DownloadClientUsed = downloadClientId,
-                SearchResult = topResult.SearchResult
-            };
-        }
 
         public async Task<string> SendToDownloadClientAsync(SearchResult searchResult, string? downloadClientId = null, int? audiobookId = null)
         {
@@ -239,8 +133,7 @@ namespace Listenarr.Application.Downloads.Submission
             int? audiobookId = null)
         {
             logger.LogInformation(
-                "Preparing trusted download '{Title}' using protocol {Protocol}, AudiobookId: {AudiobookId}",
-                LogRedaction.SanitizeText(candidate.Title),
+                "Preparing trusted download using protocol {Protocol}, AudiobookId: {AudiobookId}",
                 candidate.SourceDescriptor.Protocol,
                 audiobookId);
 
@@ -250,39 +143,34 @@ namespace Listenarr.Application.Downloads.Submission
                 try
                 {
                     if (await DownloadDuplicateGuard.HasActiveDownloadAsync(
-                            audiobookIdValue,
-                            configurationService,
-                            downloadRepository))
+                            audiobookIdValue, configurationService, downloadRepository))
                     {
                         logger.LogInformation(
-                            "Skipping duplicate download for audiobook {AudiobookId} — an active download already exists. Title: '{Title}'",
-                            audiobookIdValue,
-                            candidate.Title);
+                            "Skipping duplicate download for audiobook {AudiobookId} — an active download already exists",
+                            audiobookIdValue);
                         return string.Empty;
                     }
                 }
                 catch (Exception exception) when (exception is not (OperationCanceledException or OutOfMemoryException or StackOverflowException))
                 {
                     logger.LogDebug(
-                        exception,
-                        "Failed to check for duplicate downloads for audiobook {AudiobookId} (non-blocking)",
-                        audiobookIdValue);
+                        "Failed to check for duplicate downloads for audiobook {AudiobookId} (non-blocking). Failure={Failure}",
+                        audiobookIdValue, ExceptionLogDiagnostics.Describe(exception));
                 }
             }
 
             var prepared = await submissionPreparer.PrepareAsync(candidate, downloadId);
             if (prepared is PreparedDirectDownloadSubmission directDownload)
             {
-                logger.LogInformation("Processing trusted direct download for: {Title}", candidate.Title);
-                return await directDownloadWorkflow.CreateTrackedDownloadAsync(directDownload, audiobookId);
+                logger.LogInformation("Processing trusted direct download");
+                return await directDownloadWorkflow.CreateTrackedDownloadAsync(directDownload, audiobookId, candidate.ReleaseIdentifier);
             }
 
             var isTorrent = prepared.Protocol == DownloadProtocol.Torrent;
 
             logger.LogInformation(
-                "Processing as {DownloadType} after server-side validation for '{Title}'",
-                prepared.Protocol,
-                candidate.Title);
+                "Processing as {DownloadType} after server-side validation",
+                prepared.Protocol);
 
             if (downloadClientId == null)
             {
@@ -291,7 +179,7 @@ namespace Listenarr.Application.Downloads.Submission
                 if (downloadClientId == null)
                 {
                     var clientType = isTorrent ? "torrent" : "NZB";
-                    var neededClients = isTorrent ? "qBittorrent or Transmission" : "SABnzbd or NZBGet";
+                    var neededClients = isTorrent ? "qBittorrent, Transmission, or Deluge" : "SABnzbd or NZBGet";
                     throw new Exception($"No suitable download client found for {clientType}. Please configure and enable a {clientType} client ({neededClients}) in Settings.");
                 }
 
@@ -329,7 +217,7 @@ namespace Listenarr.Application.Downloads.Submission
                     audiobookId);
                 return string.Empty;
             }
-            logger.LogInformation("Created download record in database: {DownloadId} for '{Title}'", downloadId, candidate.Title);
+            logger.LogInformation("Created download record in database: {DownloadId}", downloadId);
 
             DownloadClientSubmissionResult submissionResult;
             try
@@ -342,12 +230,14 @@ namespace Listenarr.Application.Downloads.Submission
             }
             catch (OperationCanceledException)
             {
-                await RemoveProvisionalDownloadAsync(downloadId);
+                await DownloadSubmissionFailureHandler.RemoveProvisionalDownloadAsync(downloadId, downloadRepository, logger);
                 throw;
             }
             catch (Exception exception) when (exception is not (OperationCanceledException or OutOfMemoryException or StackOverflowException))
             {
-                await RemoveProvisionalDownloadAsync(downloadId);
+                await DownloadSubmissionFailureHandler.RecordRejectedSubmissionAsync(
+                    downloadId, downloadClientIdForModel, candidate.Title, exception, downloadHistoryService, logger);
+                await DownloadSubmissionFailureHandler.RemoveProvisionalDownloadAsync(downloadId, downloadRepository, logger);
 
                 if (exception is DownloadClientSubmissionException)
                 {
@@ -362,7 +252,7 @@ namespace Listenarr.Application.Downloads.Submission
             {
                 DownloadClientMetadataUpdater.ApplyClientSpecificId(downloadToUpdate, downloadClient, submissionResult.ExternalId);
                 await UpdateAsync(downloadToUpdate);
-                logger.LogInformation("Updated download {DownloadId} with client-specific ID: {ClientId}", downloadId, submissionResult.ExternalId);
+                logger.LogInformation("Updated download {DownloadId} with client-specific ID", downloadId);
             }
 
             // Record history only after the external client accepted the download.
@@ -380,11 +270,10 @@ namespace Listenarr.Application.Downloads.Submission
                 }
                 catch (Exception histEx) when (histEx is not OperationCanceledException && histEx is not OutOfMemoryException && histEx is not StackOverflowException)
                 {
-                    logger.LogWarning(histEx, "Failed to record grabbed event in history for download {DownloadId} (non-critical)", downloadId);
+                    logger.LogWarning("Failed to record grabbed event in history for download {DownloadId} (non-critical). Failure={Failure}", downloadId, ExceptionLogDiagnostics.Describe(histEx));
                 }
             }
 
-            var settings = await configurationService.GetApplicationSettingsAsync();
             var notificationData = await DownloadNotificationPayloadBuilder.BuildBookDownloadingPayloadAsync(
                 audiobookRepository,
                 audiobookId,
@@ -392,7 +281,7 @@ namespace Listenarr.Application.Downloads.Submission
                 ToSearchResult(candidate, prepared),
                 downloadClient);
 
-            await notificationService.SendNotificationAsync("book-downloading", notificationData, settings.WebhookUrl, settings.EnabledNotificationTriggers);
+            await notificationService.SendNotificationAsync(NotificationTriggers.BookDownloading, notificationData);
 
             // Trigger an immediate realtime queue update so the UI shows the new download right away
             // Add a small delay to allow the download client to process and index the new download
@@ -408,23 +297,10 @@ namespace Listenarr.Application.Downloads.Submission
             }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
             {
-                logger.LogWarning(ex, "Failed to trigger immediate queue update (non-fatal)");
+                logger.LogWarning("Failed to trigger immediate queue update (non-fatal). Failure={Failure}", ExceptionLogDiagnostics.Describe(ex));
             }
 
             return downloadId;
-        }
-
-        private async Task RemoveProvisionalDownloadAsync(string downloadId)
-        {
-            try
-            {
-                await downloadRepository.RemoveAsync(downloadId);
-                logger.LogInformation("Removed provisional download {DownloadId} after client submission failed", downloadId);
-            }
-            catch (Exception cleanupException) when (cleanupException is not (OperationCanceledException or OutOfMemoryException or StackOverflowException))
-            {
-                logger.LogError(cleanupException, "Failed to remove provisional download {DownloadId} after client submission failure", downloadId);
-            }
         }
 
         public async Task<bool> RemoveFromQueueAsync(string downloadId, string? downloadClientId = null, bool force = false)
@@ -459,7 +335,7 @@ namespace Listenarr.Application.Downloads.Submission
             // Placeholder: log to internal logger for visibility; actual history persistence is elsewhere
             try
             {
-                logger.LogInformation("LogDownloadHistory: audiobook={Title}, source={Source}, result={ResultTitle}", audiobook?.Title, source, result?.Title);
+                logger.LogInformation("LogDownloadHistory: source={Source}", source);
             }
             catch (Exception caughtEx_13) when (caughtEx_13 is not OperationCanceledException && caughtEx_13 is not OutOfMemoryException && caughtEx_13 is not StackOverflowException)
             {
@@ -478,8 +354,23 @@ namespace Listenarr.Application.Downloads.Submission
             }
 
             await downloadRepository.UpdateAsync(download);
+            await NotifyStatusChangeAsync(previous.Status, download);
+        }
 
-            switch (previous.Status, download.Status)
+        public async Task<bool> TryUpdateFromClientPollAsync(Download expected, Download updated, CancellationToken ct = default)
+        {
+            if (!await downloadRepository.TryUpdateFromClientPollAsync(expected, updated, ct))
+            {
+                return false;
+            }
+
+            await NotifyStatusChangeAsync(expected.Status, updated);
+            return true;
+        }
+
+        private async Task NotifyStatusChangeAsync(DownloadStatus previousStatus, Download download)
+        {
+            switch (previousStatus, download.Status)
             {
                 case var (old, next) when old == next:
                     return;

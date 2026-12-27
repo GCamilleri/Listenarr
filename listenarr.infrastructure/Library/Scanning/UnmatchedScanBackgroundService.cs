@@ -16,6 +16,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 using Listenarr.Domain.Common;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Listenarr.Infrastructure.Library.Scanning
@@ -170,5 +171,327 @@ namespace Listenarr.Infrastructure.Library.Scanning
                 folderPath,
                 semantics,
                 embeddedTagsByFile);
+    }
+
+    public partial class UnmatchedScanProcessor : IUnmatchedScanProcessor
+    {
+        private static readonly string[] AudioExtensions = { ".m4b", ".mp3", ".flac", ".ogg", ".opus", ".m4a", ".aac", ".wav", ".mka" };
+        private sealed record StemGroup(string Stem, List<string> Files);
+        private sealed record GroupCandidate(string FilePath, string Stem, bool IsAncillary, string TitleKey, string TitleKeyWithoutSuffix, string AuthorKey);
+        private sealed record UnmatchedScanOutcome(
+            List<UnmatchedFileResult> Results,
+            List<string> Warnings);
+
+        private readonly IUnmatchedScanQueueService _queue;
+        private readonly IServiceScopeFactory _scopeFactory;
+        private readonly ILogger<UnmatchedScanProcessor> _logger;
+        private readonly IHubContext<SettingsHub> _hubContext;
+        private readonly IFfmpegService _ffmpegService;
+        private readonly IFileSystemSemanticsResolver _semanticsResolver;
+
+        public UnmatchedScanProcessor(
+            IUnmatchedScanQueueService queue,
+            IServiceScopeFactory scopeFactory,
+            ILogger<UnmatchedScanProcessor> logger,
+            IHubContext<SettingsHub> hubContext,
+            IFfmpegService ffmpegService,
+            IFileSystemSemanticsResolver semanticsResolver)
+        {
+            _queue = queue;
+            _scopeFactory = scopeFactory;
+            _logger = logger;
+            _hubContext = hubContext;
+            _ffmpegService = ffmpegService;
+            _semanticsResolver = semanticsResolver;
+        }
+
+        public async Task ProcessJobAsync(UnmatchedScanJob job, CancellationToken cancellationToken)
+        {
+            _logger.LogInformation("Processing unmatched scan job {JobId} for {Path}", job.Id, job.RootFolderPath);
+            _queue.UpdateJob(job.Id, "Processing");
+
+            var outcome = await ScanAsync(job.RootFolderPath, cancellationToken);
+
+            _queue.UpdateJob(
+                job.Id,
+                "Completed",
+                outcome.Results,
+                warnings: outcome.Warnings);
+            _logger.LogInformation(
+                "Unmatched scan job {JobId} completed: {Count} unmatched items, {WarningCount} warning(s)",
+                job.Id,
+                outcome.Results.Count,
+                outcome.Warnings.Count);
+
+            await _hubContext.Clients.All.SendAsync(
+                "UnmatchedScanComplete",
+                new
+                {
+                    jobId = job.Id.ToString(),
+                    count = outcome.Results.Count,
+                    warningCount = outcome.Warnings.Count
+                },
+                cancellationToken);
+        }
+
+        private async Task<UnmatchedScanOutcome> ScanAsync(string rootFolderPath, CancellationToken ct)
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var fileRepository = scope.ServiceProvider.GetRequiredService<IAudiobookFileRepository>();
+            var audiobookRepository = scope.ServiceProvider.GetRequiredService<IAudiobookRepository>();
+            var configService = scope.ServiceProvider.GetRequiredService<IConfigurationService>();
+            var scanAuthorizationService = scope.ServiceProvider
+                .GetRequiredService<IScanPathAuthorizationService>();
+            var fileSystem = scope.ServiceProvider.GetRequiredService<IFileSystem>();
+            var appSettings = await configService.GetApplicationSettingsAsync();
+            var concurrency = Math.Clamp(appSettings?.UnmatchedScanConcurrency ?? 2, 1, 8);
+            var authorization = await scanAuthorizationService.AuthorizeAsync(
+                rootFolderPath,
+                ct);
+            if (!authorization.IsAuthorized
+                || authorization.Path == null
+                || !authorization.Identity.HasValue)
+            {
+                throw new InvalidOperationException(
+                    authorization.Error
+                        ?? "The unmatched scan root could not be authorized safely.");
+            }
+
+            var canonicalRootFolderPath = authorization.Path;
+            var semantics = authorization.Identity.Value.Semantics;
+
+            // Load all tracked file paths (normalized) from DB.
+            // Check BOTH AudiobookFiles (multi-file imports) AND Audiobook.FilePath (single-file imports)
+            // so that files already in the library are not reported as unmatched.
+            var trackedFromFiles = await fileRepository.GetAllFilePathsAsync(semantics, ct);
+
+            var allAudiobooks = await audiobookRepository.GetAllAsync();
+            var trackedFromAudiobooks = allAudiobooks
+                .Where(a => a.FilePath != null)
+                .Select(a => a.FilePath!)
+                .ToList();
+
+            var trackedNormalized = new HashSet<string>(
+                trackedFromFiles.Concat(trackedFromAudiobooks)
+                    .Select(path => NormalizePath(path, semantics.Syntax)),
+                semantics.Comparer);
+
+            // Walk the root folder tree through the same pinned/generation-aware
+            // enumeration primitive used by authoritative audiobook scans.
+            using var pinnedRoot = PinnedDirectoryCreation.OpenPinnedBoundary(
+                canonicalRootFolderPath);
+            if (!pinnedRoot.VisiblePathMatches())
+            {
+                throw new InvalidOperationException(
+                    "The unmatched scan root changed after authorization.");
+            }
+            var enumeration = ScanFileDiscovery.CollectCandidates(
+                fileSystem,
+                canonicalRootFolderPath,
+                jobId: Guid.Empty,
+                _logger,
+                semantics,
+                pinnedRoot,
+                requireDurableGenerationProof: false);
+            if (enumeration.Issues.Any(issue =>
+                    issue.Kind == ScanDiscoveryIssueKind.DirectoryGenerationChanged))
+            {
+                throw new InvalidOperationException(
+                    "The unmatched scan root changed during enumeration.");
+            }
+
+            var rootEnumerationFailure = enumeration.Issues.Any(issue =>
+                issue.Kind == ScanDiscoveryIssueKind.EnumerationFailure
+                && !string.IsNullOrWhiteSpace(issue.Path)
+                && FileSystemPathIdentity.AreEquivalent(
+                    issue.Path!,
+                    canonicalRootFolderPath,
+                    semantics));
+            if (rootEnumerationFailure)
+            {
+                throw new InvalidOperationException(
+                    "The unmatched scan root became unavailable during enumeration.");
+            }
+
+            var skippedPathCount = enumeration.Issues.Count(issue =>
+                issue.Kind == ScanDiscoveryIssueKind.EnumerationFailure);
+            var warnings = new List<string>();
+            if (skippedPathCount > 0)
+            {
+                warnings.Add(
+                    skippedPathCount == 1
+                        ? "One path could not be read and was skipped. Other readable library-import results were preserved."
+                        : $"{skippedPathCount} paths could not be read and were skipped. Other readable library-import results were preserved.");
+            }
+
+            var candidates = enumeration.Candidates.ToList();
+
+            // Filter to untracked files
+            var unmatched = candidates
+                .Where(f => !trackedNormalized.Contains(NormalizePath(f, semantics.Syntax)))
+                .ToList();
+
+            // Two-level grouping:
+            // 1. Group by book folder: the file's parent directory, except that disc
+            //    subfolders (CD1, Disc 02, Part_3) collapse into the folder above them.
+            // 2. Within each folder that has multiple files, sub-group by embedded tags
+            //    where they are readable and by a normalized filename stem otherwise.
+            //    Ancillary tracks like "Foreword" or "Introduction" stay attached when
+            //    there is only one primary book group in the folder.
+            var folderGroups = unmatched
+                .GroupBy(
+                    f => ResolveBookFolder(f, canonicalRootFolderPath, semantics),
+                    semantics.Comparer)
+                .ToList();
+
+            // Resolve ffprobe path once for the whole scan (null = not available)
+            var ffprobePath =
+                OperatingSystem.IsWindows()
+                    || OperatingSystem.IsLinux()
+                    || OperatingSystem.IsMacOS()
+                    ? await _ffmpegService.GetFfprobePathAsync()
+                    : null;
+
+            var results = new System.Collections.Concurrent.ConcurrentBag<UnmatchedFileResult>();
+
+            // Parallel.ForEachAsync only allocates active slots and avoids creating all tasks up front.
+            await Parallel.ForEachAsync(folderGroups,
+                new ParallelOptions { MaxDegreeOfParallelism = concurrency, CancellationToken = ct },
+                async (folderGroup, token) =>
+                {
+                    var bookFolder = folderGroup.Key;
+                    var folderFiles = folderGroup.ToList();
+                    IReadOnlyDictionary<string, PathParsedMetadata>? embeddedTagsByFile = null;
+
+                    var groupedFiles = BuildGroupedFilesForFolder(folderFiles, bookFolder, semantics);
+                    if (!string.IsNullOrEmpty(ffprobePath))
+                    {
+                        embeddedTagsByFile = await ReadEmbeddedTagsForFilesAsync(
+                            folderFiles,
+                            ffprobePath,
+                            semantics,
+                            enumeration.FileObjectIdentities,
+                            token);
+                        // A folder that only reads as one book because its files are numbered
+                        // still gets the tag pass: "01 - Elantris" and "02 - Warbreaker" look
+                        // the same as two chapters until their tags are read.
+                        if (HasDistinctTitleStems(folderFiles, bookFolder))
+                        {
+                            groupedFiles = BuildGroupedFilesForFolder(
+                                folderFiles,
+                                bookFolder,
+                                semantics,
+                                embeddedTagsByFile);
+                        }
+                    }
+
+                    foreach (var files in groupedFiles)
+                    {
+                        var plans = MultiFileImportPlanner.BuildPlans(
+                            files.Select(f => (FullPath: f, RelativePath: (string?)Path.GetRelativePath(bookFolder, f))),
+                            semantics.Comparer);
+                        var orderedFiles = plans.Select(p => p.FullPath).ToList();
+
+                        // The representative supplies the row's path metadata, tags and id.
+                        // The sort-first file can be a "(Foreword by ...)" track, so take
+                        // the largest one, which is also stable across rescans.
+                        var representative = SelectRepresentative(
+                            orderedFiles,
+                            enumeration.FileLengths,
+                            embeddedTagsByFile);
+                        var parsed = PathMetadataParser.ParsePathOnly(
+                            representative,
+                            rootFolderPath,
+                            semantics);
+                        await ApplyPinnedFolderMetadataAsync(
+                            parsed,
+                            parsed.BookFolderPath ?? string.Empty,
+                            enumeration,
+                            semantics,
+                            token);
+
+                        PathParsedMetadata? tags = null;
+                        if (embeddedTagsByFile != null && embeddedTagsByFile.TryGetValue(representative, out var cachedTags))
+                        {
+                            tags = cachedTags;
+                        }
+                        else if (!string.IsNullOrEmpty(ffprobePath))
+                        {
+                            var canonicalRepresentative = FileSystemPathIdentity.Canonicalize(
+                                representative,
+                                semantics.Syntax);
+                            enumeration.FileObjectIdentities.TryGetValue(
+                                canonicalRepresentative,
+                                out var expectedPhysicalObjectIdentity);
+                            if (string.Equals(
+                                    expectedPhysicalObjectIdentity,
+                                    ScanFileDiscovery.PinnedPathOnlyIdentity,
+                                    StringComparison.Ordinal))
+                            {
+                                expectedPhysicalObjectIdentity = null;
+                            }
+
+                            using var lease =
+                                PinnedAudiobookFileRegistrationLease.OpenForMetadataRead(
+                                    representative,
+                                    expectedPhysicalObjectIdentity);
+                            tags = await PathMetadataParser.ReadEmbeddedTagsAsync(
+                                lease.MetadataPath,
+                                ffprobePath,
+                                token);
+                            if (!lease.MatchesCurrentPublication())
+                            {
+                                throw new InvalidOperationException(
+                                    "The unmatched metadata candidate changed during embedded-tag extraction.");
+                            }
+                        }
+
+                        if (tags != null)
+                        {
+                            ApplyEmbeddedTags(parsed, tags);
+                        }
+
+                        var relativeFolder = bookFolder.Length > rootFolderPath.Length
+                            ? bookFolder[(rootFolderPath.Length)..].TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                            : bookFolder;
+
+                        var totalSize = files.Sum(file =>
+                            enumeration.FileLengths.TryGetValue(file, out var length)
+                                ? length
+                                : 0L);
+
+                        results.Add(new UnmatchedFileResult
+                        {
+                            FullPath = representative,
+                            SourceFiles = orderedFiles,
+                            RelativePath = relativeFolder,
+                            BookFolder = bookFolder,
+                            Size = totalSize,
+                            FileCount = orderedFiles.Count,
+                            DurationSeconds = GetCompleteDurationSeconds(orderedFiles, embeddedTagsByFile),
+                            Title = parsed.Title,
+                            Author = parsed.Author,
+                            Series = parsed.Series,
+                            SeriesNumber = parsed.SeriesNumber,
+                            Year = parsed.Year,
+                            Narrator = parsed.Narrator,
+                            Narrators = GetKnownNarrators(orderedFiles, embeddedTagsByFile, parsed.Narrator),
+                            Description = parsed.Description,
+                            CoverPath = parsed.CoverPath,
+                            Asin = parsed.Asin,
+                            Format = ResolveFormat(orderedFiles)
+                        });
+                    }
+                });
+
+            return new UnmatchedScanOutcome(
+                results
+                    .OrderBy(r => r.Author)
+                    .ThenBy(r => r.Series)
+                    .ThenBy(r => r.Title)
+                    .ToList(),
+                warnings);
+        }
+
     }
 }

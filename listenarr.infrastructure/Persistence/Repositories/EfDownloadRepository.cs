@@ -15,6 +15,7 @@
  * You should have received a copy of the GNU Affero General Public License
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
+using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -50,19 +51,151 @@ namespace Listenarr.Infrastructure.Persistence.Repositories
         {
             ApplyActiveDeduplicationKey(download);
             await using var ctx = await _dbFactory.CreateDbContextAsync();
+            await using var transaction = ctx.Database.IsRelational()
+                ? await ctx.Database.BeginTransactionAsync() : null;
+            var current = await ctx.Downloads.AsNoTracking().SingleOrDefaultAsync(d => d.Id == download.Id);
+            PreserveImportSourceRetention(current, download);
             ctx.Downloads.Update(download);
             await ctx.SaveChangesAsync();
+            if (transaction != null) await transaction.CommitAsync();
+        }
+
+        public async Task<bool> TryUpdateFromClientPollAsync(Download expected, Download updated, CancellationToken ct = default)
+        {
+            await using var ctx = await _dbFactory.CreateDbContextAsync(ct);
+            await using var transaction = ctx.Database.IsRelational()
+                ? await ctx.Database.BeginTransactionAsync(ct) : null;
+            var current = await ctx.Downloads.AsNoTracking().SingleOrDefaultAsync(download => download.Id == expected.Id, ct);
+            if (!MatchesClientPollState(current, expected))
+            {
+                return false;
+            }
+
+            PreserveImportSourceRetention(current, updated);
+            ApplyActiveDeduplicationKey(updated);
+            ctx.Downloads.Update(updated);
+            await ctx.SaveChangesAsync(ct);
+            if (transaction != null) await transaction.CommitAsync(ct);
+            return true;
+        }
+
+        private static void PreserveImportSourceRetention(Download? current, Download updated)
+        {
+            if (current != null && bool.TryParse(current.GetMetadataString(
+                    Download.ImportSourceRetentionRequiredMetadataKey), out var retainSource) && retainSource)
+            {
+                // Retention is monotonic for this download and must survive later saves.
+                updated.SetMetadata(Download.ImportSourceRetentionRequiredMetadataKey, true);
+            }
         }
 
         public async Task UpdateMetadataAsync(string id, string key, object? value)
         {
             await using var ctx = await _dbFactory.CreateDbContextAsync();
+            await using var transaction = ctx.Database.IsRelational()
+                ? await ctx.Database.BeginTransactionAsync() : null;
             var d = await ctx.Downloads.FindAsync(id);
             if (d == null) return;
+            if (key == Download.ImportSourceRetentionRequiredMetadataKey
+                && bool.TryParse(d.GetMetadataString(key), out var retained) && retained)
+            {
+                return;
+            }
             if (d.Metadata == null) d.Metadata = new Dictionary<string, object>();
             d.Metadata[key] = value ?? string.Empty;
             ctx.Downloads.Update(d);
             await ctx.SaveChangesAsync();
+            if (transaction != null) await transaction.CommitAsync();
+        }
+
+        public async Task<bool> TryUnblockImportAsync(string id, CancellationToken ct = default)
+        {
+            await using var ctx = await _dbFactory.CreateDbContextAsync(ct);
+            try
+            {
+                var affected = await ctx.Downloads
+                    .Where(d => d.Id == id && d.Status == DownloadStatus.ImportBlocked)
+                    .ExecuteUpdateAsync(updates => updates
+                        .SetProperty(d => d.Status, DownloadStatus.ImportPending)
+                        .SetProperty(d => d.ImportBlockReason, (string?)null)
+                        .SetProperty(d => d.ImportBlockMessages, (List<string>?)null)
+                        .SetProperty(d => d.ImportAttempts, 0)
+                        .SetProperty(d => d.ActiveAudiobookDeduplicationKey, d => d.AudiobookId), ct);
+                return affected == 1;
+            }
+            catch (DbException ex) when (ex.Message.Contains("UNIQUE", StringComparison.OrdinalIgnoreCase))
+            {
+                // Another active download already holds this audiobook; set-based updates bypass the
+                // SaveChanges translation, so the provider exception is matched the same way.
+                return false;
+            }
+        }
+
+        public async Task<IReadOnlyDictionary<string, object>?> FillMissingClientIdentifiersAsync(
+            string id,
+            string clientItemId,
+            bool isTorrentClient,
+            CancellationToken ct = default)
+        {
+            if (string.IsNullOrWhiteSpace(clientItemId))
+            {
+                return null;
+            }
+
+            await using var ctx = await _dbFactory.CreateDbContextAsync(ct);
+            await using var transaction = ctx.Database.IsRelational()
+                ? await ctx.Database.BeginTransactionAsync(ct) : null;
+
+            // Read current database state inside the transaction rather than trusting a snapshot
+            // captured before the download client was queried: a grab may have recorded the real
+            // identifier in the meantime.
+            var d = await ctx.Downloads.FindAsync([id], ct);
+            if (d == null)
+            {
+                return null;
+            }
+
+            d.Metadata ??= new Dictionary<string, object>();
+            var hasClientDownloadId = TryGetMetadataString(d.Metadata, "ClientDownloadId", out var existingClientDownloadId);
+            var hasTorrentHash = TryGetMetadataString(d.Metadata, "TorrentHash", out var existingTorrentHash);
+
+            // A stored identifier that differs from this queue item means the download already
+            // knows its real client item (often recorded by the grab, possibly concurrently). Leave
+            // both alone so a later removal can't act on an unrelated same-title item (#1055).
+            var clientDownloadIdConflicts = hasClientDownloadId
+                && !string.Equals(existingClientDownloadId, clientItemId, StringComparison.OrdinalIgnoreCase);
+            var torrentHashConflicts = isTorrentClient && hasTorrentHash
+                && !string.Equals(existingTorrentHash, clientItemId, StringComparison.OrdinalIgnoreCase);
+            if (clientDownloadIdConflicts || torrentHashConflicts)
+            {
+                return d.Metadata;
+            }
+
+            var changed = false;
+            if (!hasClientDownloadId)
+            {
+                d.Metadata["ClientDownloadId"] = clientItemId;
+                changed = true;
+            }
+
+            if (isTorrentClient && !hasTorrentHash)
+            {
+                d.Metadata["TorrentHash"] = clientItemId;
+                changed = true;
+            }
+
+            if (changed)
+            {
+                ctx.Downloads.Update(d);
+                await ctx.SaveChangesAsync(ct);
+            }
+
+            if (transaction != null)
+            {
+                await transaction.CommitAsync(ct);
+            }
+
+            return d.Metadata;
         }
 
         public async Task RemoveAsync(string id)
@@ -72,6 +205,40 @@ namespace Listenarr.Infrastructure.Persistence.Repositories
             if (d == null) return;
             ctx.Downloads.Remove(d);
             await ctx.SaveChangesAsync();
+        }
+
+        public async Task<bool> TryRemoveUnchangedOrphanAsync(Download expected, CancellationToken ct = default)
+        {
+            await using var ctx = await _dbFactory.CreateDbContextAsync(ct);
+            // Keep the comparison and delete in the same SQLite write transaction.
+            // A queue refresh or import can claim the record while the client is polled.
+            await using var transaction = ctx.Database.IsRelational()
+                ? await ctx.Database.BeginTransactionAsync(ct) : null;
+            var current = await ctx.Downloads.FindAsync([expected.Id], ct);
+            if (current == null || !MatchesClientPollState(current, expected))
+            {
+                return false;
+            }
+
+            ctx.Downloads.Remove(current);
+            await ctx.SaveChangesAsync(ct);
+            if (transaction != null) await transaction.CommitAsync(ct);
+            return true;
+        }
+
+        private static bool MatchesClientPollState(Download? current, Download expected) =>
+            current != null && current.Status == expected.Status && current.StartedAt == expected.StartedAt &&
+            string.Equals(current.DownloadClientId, expected.DownloadClientId, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(current.DownloadPath, expected.DownloadPath, StringComparison.Ordinal) &&
+            string.Equals(current.FinalPath, expected.FinalPath, StringComparison.Ordinal) &&
+            HasSameClientIdentifier(current, expected, "ClientDownloadId") &&
+            HasSameClientIdentifier(current, expected, "TorrentHash");
+
+        private static bool HasSameClientIdentifier(Download current, Download expected, string key)
+        {
+            TryGetMetadataString(current.Metadata, key, out var currentId);
+            TryGetMetadataString(expected.Metadata, key, out var expectedId);
+            return string.Equals(currentId, expectedId, StringComparison.OrdinalIgnoreCase);
         }
 
         public async Task<List<Download>> GetAllAsync()

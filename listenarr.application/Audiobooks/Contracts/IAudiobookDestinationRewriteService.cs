@@ -28,4 +28,7 @@ public interface IAudiobookDestinationRewriteService
         string? expectedSourcePath,
         CancellationToken cancellationToken = default,
         bool? basePathIsUserPinned = null);
+
+    Task<AudiobookDestinationRewriteResult> PrepareImportDestinationAsync(
+        int audiobookId, string destinationRoot, CancellationToken cancellationToken = default);
 }

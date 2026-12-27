@@ -84,10 +84,7 @@ public sealed class LibraryRenameWorkflow(
             return Unavailable();
         }
 
-        var preview = (await renameService.PreviewRenameAsync(
-                [id],
-                includePinned,
-                cancellationToken))
+        var preview = (await renameService.PreviewRenameAsync([id], includePinned, cancellationToken))
             .FirstOrDefault();
         return preview == null
             ? new NotFoundObjectResult(new { message = "Audiobook not found" })

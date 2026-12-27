@@ -22,18 +22,15 @@ namespace Listenarr.Api.Features.Metadata
     internal sealed class MetadataLookupCacheWorkflow
     {
         private readonly IAudiobookRepository _audiobookRepository;
-        private readonly IImageCacheService _imageCacheService;
         private readonly MetadataImageCacheWorkflow _imageCacheWorkflow;
         private readonly ILogger _logger;
 
         public MetadataLookupCacheWorkflow(
             IAudiobookRepository audiobookRepository,
-            IImageCacheService imageCacheService,
             MetadataImageCacheWorkflow imageCacheWorkflow,
             ILogger logger)
         {
             _audiobookRepository = audiobookRepository;
-            _imageCacheService = imageCacheService;
             _imageCacheWorkflow = imageCacheWorkflow;
             _logger = logger;
         }
@@ -75,23 +72,12 @@ namespace Listenarr.Api.Features.Metadata
             AuthorCacheEntry entry,
             string fallbackName)
         {
-            var cachedPath = await _imageCacheWorkflow.ResolveCachedImagePathAsync(entry.AuthorAsin);
+            var cachedPath = await _imageCacheWorkflow.ResolveCachedAuthorImagePathAsync(entry.AuthorAsin);
             if (string.IsNullOrWhiteSpace(cachedPath) &&
                 !string.IsNullOrWhiteSpace(entry.AuthorAsin) &&
                 !string.IsNullOrWhiteSpace(entry.ImageUrl))
             {
-                try
-                {
-                    cachedPath = await _imageCacheService.MoveToAuthorLibraryStorageAsync(entry.AuthorAsin, entry.ImageUrl);
-                    if (!string.IsNullOrWhiteSpace(cachedPath))
-                    {
-                        cachedPath = "/" + cachedPath.TrimStart('/');
-                    }
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
-                {
-                    _logger.LogWarning(ex, "Failed to backfill cached author image for ASIN {Asin}", entry.AuthorAsin);
-                }
+                cachedPath = await _imageCacheWorkflow.TryCacheAuthorImageAsync(entry.AuthorAsin, entry.ImageUrl);
             }
 
             return new MetadataController.AuthorLookupResponse
@@ -177,23 +163,12 @@ namespace Listenarr.Api.Features.Metadata
             SeriesCacheEntry entry,
             string fallbackName)
         {
-            var cachedPath = await _imageCacheWorkflow.ResolveCachedImagePathAsync(entry.SeriesAsin);
+            var cachedPath = await _imageCacheWorkflow.ResolveCachedSeriesImagePathAsync(entry.SeriesAsin);
             if (string.IsNullOrWhiteSpace(cachedPath) &&
                 !string.IsNullOrWhiteSpace(entry.SeriesAsin) &&
                 !string.IsNullOrWhiteSpace(entry.ImageUrl))
             {
-                try
-                {
-                    cachedPath = await _imageCacheService.MoveToSeriesLibraryStorageAsync(entry.SeriesAsin, entry.ImageUrl);
-                    if (!string.IsNullOrWhiteSpace(cachedPath))
-                    {
-                        cachedPath = "/" + cachedPath.TrimStart('/');
-                    }
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
-                {
-                    _logger.LogWarning(ex, "Failed to backfill cached series image for ASIN {Asin}", entry.SeriesAsin);
-                }
+                cachedPath = await _imageCacheWorkflow.TryCacheSeriesImageAsync(entry.SeriesAsin, entry.ImageUrl);
             }
 
             return new MetadataController.SeriesLookupResponse

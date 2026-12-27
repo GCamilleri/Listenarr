@@ -15,6 +15,7 @@
  * You should have received a copy of the GNU Affero General Public License
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
+import { getApiDisplayMessage } from '@/services/apiErrors'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { apiService } from '@/services/api'
@@ -29,6 +30,9 @@ export const useLibraryStore = defineStore('library', () => {
   const loading = ref(false)
   const error = ref<string | null>(null)
   const selectedIds = ref<Set<number>>(new Set())
+  // True once a fetch has succeeded, and kept through later failed refreshes: before that the
+  // empty list is not the library
+  const hasLoaded = ref(false)
   let inFlightFetch: Promise<void> | null = null
   const deleteOperationsStore = useLibraryDeleteOperationsStore()
 
@@ -63,8 +67,9 @@ export const useLibraryStore = defineStore('library', () => {
         const serverList = await apiService.getLibrary()
         // Always trust server data for wanted status so the store stays aligned with API semantics.
         audiobooks.value = serverList.map(normalizeLibraryImageUrl)
+        hasLoaded.value = true
       } catch (err) {
-        error.value = err instanceof Error ? err.message : 'Failed to fetch library'
+        error.value = getApiDisplayMessage(err, 'Failed to fetch library')
         errorTracking.captureException(err as Error, {
           component: 'LibraryStore',
           operation: 'fetchLibrary',
@@ -113,7 +118,7 @@ export const useLibraryStore = defineStore('library', () => {
       selectedIds.value.delete(id)
       return true
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to remove audiobook'
+      const message = getApiDisplayMessage(err, 'Failed to remove audiobook')
       error.value = message
       deleteOperationsStore.failSingle(operationId, message)
       errorTracking.captureException(err as Error, {
@@ -145,7 +150,7 @@ export const useLibraryStore = defineStore('library', () => {
           deletedIds.push(id)
           deleteOperationsStore.updateBulkItem(operationId, title, true)
         } catch (err) {
-          const message = err instanceof Error ? err.message : `Failed to remove ${title}`
+          const message = getApiDisplayMessage(err, `Failed to remove ${title}`)
           deleteOperationsStore.updateBulkItem(operationId, title, false, message)
           // Continue attempting remaining deletions even if one fails.
         }
@@ -158,7 +163,7 @@ export const useLibraryStore = defineStore('library', () => {
       clearSelection()
       return { success: deletedIds.length > 0, deletedCount: deletedIds.length }
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to bulk remove audiobooks'
+      const message = getApiDisplayMessage(err, 'Failed to bulk remove audiobooks')
       error.value = message
       deleteOperationsStore.finishBulk(operationId)
       errorTracking.captureException(err as Error, {
@@ -298,10 +303,6 @@ export const useLibraryStore = defineStore('library', () => {
     }
   }
 
-  function selectAll() {
-    audiobooks.value.forEach((book) => selectedIds.value.add(book.id))
-  }
-
   function clearSelection() {
     selectedIds.value.clear()
   }
@@ -314,12 +315,12 @@ export const useLibraryStore = defineStore('library', () => {
     audiobooks,
     loading,
     error,
+    hasLoaded,
     selectedIds,
     fetchLibrary,
     removeFromLibrary,
     bulkRemoveFromLibrary,
     toggleSelection,
-    selectAll,
     clearSelection,
     isSelected,
   }

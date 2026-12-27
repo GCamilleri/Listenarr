@@ -16,15 +16,6 @@ internal sealed partial class AudiobookScanService
         ICollection<AudiobookScanDiagnostic> diagnostics,
         CancellationToken cancellationToken)
     {
-        if (!command.ScanPhysicalIdentity.HasDurableGenerationProof)
-        {
-            diagnostics.Add(new AudiobookScanDiagnostic(
-                "MetadataEnrichmentSkippedLimitedStorage",
-                scanRoot,
-                "Embedded-metadata attribution was skipped because this storage does not expose durable file-generation identity."));
-            return discovery;
-        }
-
         var attributed = new HashSet<string>(
             discovery.AttributedFiles,
             semantics.Comparer);
@@ -198,6 +189,20 @@ internal sealed partial class AudiobookScanService
         return common;
     }
 
-    private static bool IsDiscDirectory(string segment) =>
-        DiscFolderRules.IsDiscDirectory(segment);
+    private static bool IsDiscDirectory(string segment)
+    {
+        var normalized = ScanFileDiscovery.NormalizeMetadataToken(segment)
+            .Replace(" ", string.Empty, StringComparison.Ordinal);
+        foreach (var prefix in new[] { "cd", "disc", "disk", "part" })
+        {
+            if (normalized.StartsWith(prefix, StringComparison.Ordinal)
+                && normalized[prefix.Length..].All(char.IsDigit)
+                && normalized.Length > prefix.Length)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 }

@@ -349,6 +349,7 @@ import {
   ModalFooter,
 } from '@/components/feedback' /* keep ModalFooter for footer layout */
 import { apiService } from '@/services/api'
+import { startConfirmedManualImport } from '@/services/manualImport'
 import { useLibraryStore } from '@/stores/library'
 import { useConfigurationStore } from '@/stores/configuration'
 import { useFilesystemReadinessStore } from '@/stores/filesystemReadiness'
@@ -642,7 +643,18 @@ const loadPreview = async () => {
     // resp.items expected to be an array of detected files with metadata
     const items = Array.isArray(resp?.items) ? (resp.items as unknown[]) : []
     // only include common audio file extensions
-    const audioExts = ['.mp3', '.m4b', '.m4a', '.flac', '.aac', '.ogg', '.wav', '.wma', '.opus']
+    const audioExts = [
+      '.mp3',
+      '.m4b',
+      '.m4a',
+      '.flac',
+      '.aac',
+      '.ogg',
+      '.wav',
+      '.wma',
+      '.opus',
+      '.mka',
+    ]
     const filtered = items.filter((it) => {
       const obj = it as Record<string, unknown>
       const name =
@@ -734,7 +746,7 @@ const importSelected = async () => {
       items: payloadItems,
       action: action.value || 'hardlink/copy',
     }
-    const resp = await apiService.startManualImport(manualPayload)
+    const resp = await startConfirmedManualImport(manualPayload)
     emit('imported', { imported: resp.importedCount ?? selected.length })
     close()
   } catch (err) {

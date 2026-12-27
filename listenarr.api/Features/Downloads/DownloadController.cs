@@ -31,6 +31,8 @@ namespace Listenarr.Api.Features.Downloads
         private readonly IDownloadProcessingJobService _downloadProcessingJobService;
         private readonly ILogger<DownloadController> _logger;
         private readonly IDownloadReferenceService? _downloadReferenceService;
+        private const string RejectedReleaseMessage = "The download client already holds this release.";
+        private const string GenericFailureMessage = "An unexpected error occurred.";
 
         public DownloadController(
             IDownloadService downloadService,
@@ -58,10 +60,24 @@ namespace Listenarr.Api.Features.Downloads
                 var result = await _downloadService.SearchAndDownloadAsync(request.AudiobookId);
                 return Ok(result);
             }
+            catch (DownloadClientRejectedReleaseException ex)
+            {
+                // The client refused this one release rather than failing to accept it,
+                // most often because it already holds the same release, grabbed earlier for
+                // another book the release also satisfies. Neither the client nor the
+                // release is broken, so this answers the same way the service does when no
+                // download client is available, rather than reporting a server error.
+                _logger.LogInformation(
+                    "Download client refused the release for audiobook {AudiobookId}. Failure={Failure}",
+                    request.AudiobookId,
+                    ExceptionLogDiagnostics.Describe(ex));
+
+                return Ok(new SearchAndDownloadResult { Success = false, Message = RejectedReleaseMessage });
+            }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
             {
-                _logger.LogError(ex, "Error in search and download for audiobook {AudiobookId}", request.AudiobookId);
-                return StatusCode(500, new { message = "Failed to search and download", error = ex.Message });
+                _logger.LogError("Error in search and download for audiobook {AudiobookId}. Failure={Failure}", request.AudiobookId, ExceptionLogDiagnostics.Describe(ex));
+                return StatusCode(500, new { message = "Failed to search and download", error = GenericFailureMessage });
             }
         }
 
@@ -83,7 +99,6 @@ namespace Listenarr.Api.Features.Downloads
                 }
 
                 var candidate = _downloadReferenceService.Read(request.DownloadReference);
-                _logger.LogInformation("Title: {Title}", LogRedaction.SanitizeText(candidate.Title));
                 _logger.LogInformation("Protocol: {Protocol}", candidate.SourceDescriptor.Protocol);
                 _logger.LogInformation("Source: {Source}", LogRedaction.SanitizeText(candidate.Source));
 
@@ -102,24 +117,41 @@ namespace Listenarr.Api.Features.Downloads
             }
             catch (DownloadReferenceException ex)
             {
-                _logger.LogWarning("Rejected download reference: {Message}", ex.Message);
+                _logger.LogWarning("Rejected download reference. Failure={Failure}", ExceptionLogDiagnostics.Describe(ex));
                 return StatusCode(
                     ex.IsExpired ? StatusCodes.Status410Gone : StatusCodes.Status400BadRequest,
-                    new { message = "Unable to use download reference", error = ex.Message });
+                    new { message = "Unable to use download reference", error = "The download reference is invalid or expired." });
+            }
+            catch (DownloadClientRejectedReleaseException ex)
+            {
+                // Same reasoning as search-and-download above, answered in this endpoint's own
+                // idiom. The client refused one release it already holds; nothing upstream of it
+                // is broken, so 502 Bad Gateway is the wrong thing to tell the caller. This
+                // endpoint already answers 409 a few lines up when a download for the audiobook
+                // is active, which is the same situation seen from the database side, so the
+                // refusal reuses that code rather than inventing one.
+                //
+                // This catch must stay ABOVE the DownloadClientSubmissionException catch below:
+                // the rejected-release type derives from it, and the first matching clause wins.
+                _logger.LogInformation(
+                    "Download client refused the release. Failure={Failure}",
+                    ExceptionLogDiagnostics.Describe(ex));
+
+                return Conflict(new { message = RejectedReleaseMessage });
             }
             catch (DownloadClientSubmissionException ex)
             {
-                _logger.LogWarning(ex, "Download client submission failed");
+                _logger.LogWarning("Download client submission failed. Failure={Failure}", ExceptionLogDiagnostics.Describe(ex));
                 return StatusCode(StatusCodes.Status502BadGateway, new
                 {
                     message = "Failed to send torrent to download client",
-                    error = ex.Message
+                    error = "The download client did not accept the download."
                 });
             }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
             {
-                _logger.LogError(ex, "Error sending to download client");
-                return StatusCode(500, new { message = "Failed to send to download client", error = ex.Message });
+                _logger.LogError("Error sending to download client. Failure={Failure}", ExceptionLogDiagnostics.Describe(ex));
+                return StatusCode(500, new { message = "Failed to send to download client", error = GenericFailureMessage });
             }
         }
 
@@ -136,8 +168,8 @@ namespace Listenarr.Api.Features.Downloads
             }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
             {
-                _logger.LogError(ex, "Error getting download queue");
-                return StatusCode(500, new { message = "Failed to get download queue", error = ex.Message });
+                _logger.LogError("Error getting download queue. Failure={Failure}", ExceptionLogDiagnostics.Describe(ex));
+                return StatusCode(500, new { message = "Failed to get download queue", error = GenericFailureMessage });
             }
         }
 
@@ -156,7 +188,7 @@ namespace Listenarr.Api.Features.Downloads
                 var fileName = tuple.FileName ?? "download.torrent";
                 if (bytes != null && bytes.Length > 0)
                 {
-                    _logger.LogInformation("Served cached torrent for download {DownloadId}", LogRedaction.SanitizeText(downloadId));
+                    _logger.LogInformation("Served cached torrent");
                     return File(bytes, "application/x-bittorrent", fileName);
                 }
 
@@ -164,8 +196,8 @@ namespace Listenarr.Api.Features.Downloads
             }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
             {
-                _logger.LogError(ex, "Error retrieving cached torrent for download {DownloadId}", LogRedaction.SanitizeText(downloadId));
-                return StatusCode(500, new { message = "Failed to retrieve cached torrent", error = ex.Message });
+                _logger.LogError("Error retrieving cached torrent. Failure={Failure}", ExceptionLogDiagnostics.Describe(ex));
+                return StatusCode(500, new { message = "Failed to retrieve cached torrent", error = GenericFailureMessage });
             }
         }
 
@@ -181,15 +213,15 @@ namespace Listenarr.Api.Features.Downloads
                 var announces = await _downloadService.GetCachedAnnouncesAsync(downloadId);
                 if (announces != null && announces.Count > 0)
                 {
-                    _logger.LogInformation("Served cached announces for download {DownloadId}", LogRedaction.SanitizeText(downloadId));
+                    _logger.LogInformation("Served cached announces");
                     return Ok(new { downloadId, announces });
                 }
                 return NotFound(new { error = "Cached announces not found", downloadId });
             }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
             {
-                _logger.LogError(ex, "Error retrieving cached announces for download {DownloadId}", LogRedaction.SanitizeText(downloadId));
-                return StatusCode(500, new { message = "Failed to retrieve cached announces", error = ex.Message });
+                _logger.LogError("Error retrieving cached announces. Failure={Failure}", ExceptionLogDiagnostics.Describe(ex));
+                return StatusCode(500, new { message = "Failed to retrieve cached announces", error = GenericFailureMessage });
             }
         }
 
@@ -213,8 +245,8 @@ namespace Listenarr.Api.Features.Downloads
             }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
             {
-                _logger.LogError(ex, "Error removing from queue");
-                return StatusCode(500, new { message = "Failed to remove from queue", error = ex.Message });
+                _logger.LogError("Error removing from queue. Failure={Failure}", ExceptionLogDiagnostics.Describe(ex));
+                return StatusCode(500, new { message = "Failed to remove from queue", error = GenericFailureMessage });
             }
         }
 
@@ -236,8 +268,8 @@ namespace Listenarr.Api.Features.Downloads
             }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
             {
-                _logger.LogError(ex, "Error reprocessing download {DownloadId}", downloadId);
-                return StatusCode(500, new { message = "Failed to reprocess download", error = ex.Message });
+                _logger.LogError("Error reprocessing download. Failure={Failure}", ExceptionLogDiagnostics.Describe(ex));
+                return StatusCode(500, new { message = "Failed to reprocess download", error = GenericFailureMessage });
             }
         }
 
@@ -261,8 +293,8 @@ namespace Listenarr.Api.Features.Downloads
             }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
             {
-                _logger.LogError(ex, "Error in bulk reprocess");
-                return StatusCode(500, new { message = "Failed to bulk reprocess downloads", error = ex.Message });
+                _logger.LogError("Error in bulk reprocess. Failure={Failure}", ExceptionLogDiagnostics.Describe(ex));
+                return StatusCode(500, new { message = "Failed to bulk reprocess downloads", error = GenericFailureMessage });
             }
         }
 
@@ -290,8 +322,8 @@ namespace Listenarr.Api.Features.Downloads
             }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
             {
-                _logger.LogError(ex, "Error in reprocess all");
-                return StatusCode(500, new { message = "Failed to reprocess all downloads", error = ex.Message });
+                _logger.LogError("Error in reprocess all. Failure={Failure}", ExceptionLogDiagnostics.Describe(ex));
+                return StatusCode(500, new { message = "Failed to reprocess all downloads", error = GenericFailureMessage });
             }
         }
 
@@ -308,8 +340,8 @@ namespace Listenarr.Api.Features.Downloads
             }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
             {
-                _logger.LogError(ex, "Error getting processing stats");
-                return StatusCode(500, new { message = "Failed to get processing stats", error = ex.Message });
+                _logger.LogError("Error getting processing stats. Failure={Failure}", ExceptionLogDiagnostics.Describe(ex));
+                return StatusCode(500, new { message = "Failed to get processing stats", error = GenericFailureMessage });
             }
         }
 
@@ -327,8 +359,8 @@ namespace Listenarr.Api.Features.Downloads
             }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
             {
-                _logger.LogError(ex, "Error getting processing activity");
-                return StatusCode(500, new { message = "Failed to get processing activity", error = ex.Message });
+                _logger.LogError("Error getting processing activity. Failure={Failure}", ExceptionLogDiagnostics.Describe(ex));
+                return StatusCode(500, new { message = "Failed to get processing activity", error = GenericFailureMessage });
             }
         }
     }

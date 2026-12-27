@@ -16,6 +16,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
+using Listenarr.Application.Common;
 
 namespace Listenarr.Api.Features.Search;
 
@@ -35,8 +36,15 @@ public sealed class SearchResponseMapper
         _imageCacheService = imageCacheService;
     }
 
-    public string BuildApiImagePath(string identifier, HttpContext httpContext, string? sourceUrl = null)
-        => HttpApiVersionUtils.BuildImagePath(identifier, httpContext, sourceUrl: sourceUrl);
+    public string BuildApiImagePath(
+        string identifier,
+        HttpContext httpContext,
+        string? sourceUrl = null,
+        string? cachedImagePath = null)
+    {
+        var path = HttpApiVersionUtils.BuildImagePath(identifier, httpContext, sourceUrl: sourceUrl);
+        return _imageCacheService?.AppendCacheVersion(path, cachedImagePath) ?? path;
+    }
 
     public List<object> SimplifySearchResults(List<SearchResult> results)
     {
@@ -64,9 +72,7 @@ public sealed class SearchResponseMapper
             r.MetadataSource,
             r.Source,
             r.SourceLink,
-            r.Score,
-            r.MatchScore,
-            r.MatchReasons
+            r.Score
         }).Cast<object>().ToList() ?? new List<object>();
     }
 
@@ -112,17 +118,17 @@ public sealed class SearchResponseMapper
                 var cached = await _imageCacheService.GetCachedImagePathAsync(r.Asin);
                 if (!string.IsNullOrWhiteSpace(cached))
                 {
-                    r.ImageUrl = BuildApiImagePath(r.Asin, httpContext);
+                    r.ImageUrl = BuildApiImagePath(r.Asin, httpContext, cachedImagePath: cached);
                     continue;
                 }
 
                 if (!string.IsNullOrWhiteSpace(r.ImageUrl) &&
                     (r.ImageUrl.StartsWith("http://") || r.ImageUrl.StartsWith("https://")))
                 {
-                    var downloaded = await _imageCacheService.DownloadAndCacheImageAsync(r.ImageUrl, r.Asin);
+                    var downloaded = await _imageCacheService.DownloadAndCacheImageAsync(r.ImageUrl, r.Asin, honorMissingMarker: false);
                     if (!string.IsNullOrWhiteSpace(downloaded))
                     {
-                        r.ImageUrl = BuildApiImagePath(r.Asin, httpContext);
+                        r.ImageUrl = BuildApiImagePath(r.Asin, httpContext, cachedImagePath: downloaded);
                     }
                 }
             }
@@ -146,12 +152,12 @@ public sealed class SearchResponseMapper
                 var cached = await _imageCacheService.GetCachedImagePathAsync(book.Asin);
                 if (!string.IsNullOrWhiteSpace(cached))
                 {
-                    imageUrl = BuildApiImagePath(book.Asin, httpContext);
+                    imageUrl = BuildApiImagePath(book.Asin, httpContext, cachedImagePath: cached);
                 }
                 else if (!string.IsNullOrWhiteSpace(imageUrl) && (imageUrl.StartsWith("http://") || imageUrl.StartsWith("https://")))
                 {
-                    var downloaded = await _imageCacheService.DownloadAndCacheImageAsync(imageUrl, book.Asin);
-                    if (!string.IsNullOrWhiteSpace(downloaded)) imageUrl = BuildApiImagePath(book.Asin, httpContext);
+                    var downloaded = await _imageCacheService.DownloadAndCacheImageAsync(imageUrl, book.Asin, honorMissingMarker: false);
+                    if (!string.IsNullOrWhiteSpace(downloaded)) imageUrl = BuildApiImagePath(book.Asin, httpContext, cachedImagePath: downloaded);
                 }
                 else
                 {
@@ -255,7 +261,12 @@ public sealed class SearchResponseMapper
         if (!string.IsNullOrWhiteSpace(md?.Author)) fallbackAuthors.Add(new { asin = (string?)null, name = md.Author, region = region, regions = new[] { region }, image = (string?)null, updatedAt = (string?)null });
 
         var fallbackSeries = new List<object>();
-        if (!string.IsNullOrWhiteSpace(md?.Series)) fallbackSeries.Add(new { asin = md.Series, name = md.Series, region = region, position = md.SeriesNumber, updatedAt = (string?)null });
+        // A MetadataSearchResult carries the series as a name only, so there is no series
+        // identifier to report here. The author fallback three lines above says so with a
+        // null asin; this one used to repeat the name into the field instead, and clients
+        // that store what they are handed then wrote a series name into a column whose
+        // whole value is that it is not a name.
+        if (!string.IsNullOrWhiteSpace(md?.Series)) fallbackSeries.Add(new { asin = (string?)null, name = md.Series, region = region, position = md.SeriesNumber, updatedAt = (string?)null });
 
         return new
         {
@@ -290,8 +301,6 @@ public sealed class SearchResponseMapper
             narrators = fallbackNarrators,
             genres = new List<object>(),
             series = fallbackSeries,
-            matchScore = md?.MatchScore,
-            matchReasons = md?.MatchReasons ?? new List<string>(),
             updatedAt = (string?)null
         };
     }
@@ -312,16 +321,16 @@ public sealed class SearchResponseMapper
                 var cached = await _imageCacheService.GetCachedImagePathAsync(r.Asin);
                 if (!string.IsNullOrWhiteSpace(cached))
                 {
-                    r.ImageUrl = BuildApiImagePath(r.Asin, httpContext);
+                    r.ImageUrl = BuildApiImagePath(r.Asin, httpContext, cachedImagePath: cached);
                     continue;
                 }
 
                 if (!string.IsNullOrWhiteSpace(r.ImageUrl))
                 {
-                    var downloaded = await _imageCacheService.DownloadAndCacheImageAsync(r.ImageUrl, r.Asin);
+                    var downloaded = await _imageCacheService.DownloadAndCacheImageAsync(r.ImageUrl, r.Asin, honorMissingMarker: false);
                     if (!string.IsNullOrWhiteSpace(downloaded))
                     {
-                        r.ImageUrl = BuildApiImagePath(r.Asin, httpContext);
+                        r.ImageUrl = BuildApiImagePath(r.Asin, httpContext, cachedImagePath: downloaded);
                     }
                 }
             }
@@ -346,17 +355,16 @@ public sealed class SearchResponseMapper
                 var cached = await _imageCacheService.GetCachedImagePathAsync(aud.Asin);
                 if (!string.IsNullOrWhiteSpace(cached))
                 {
-                    imageUrl = BuildApiImagePath(aud.Asin, httpContext);
+                    imageUrl = BuildApiImagePath(aud.Asin, httpContext, cachedImagePath: cached);
                 }
                 else if (!string.IsNullOrWhiteSpace(imageUrl) && (imageUrl.StartsWith("http://") || imageUrl.StartsWith("https://")))
                 {
-                    var downloaded = await _imageCacheService.DownloadAndCacheImageAsync(imageUrl, aud.Asin);
-                    if (!string.IsNullOrWhiteSpace(downloaded)) imageUrl = BuildApiImagePath(aud.Asin, httpContext);
+                    var downloaded = await _imageCacheService.DownloadAndCacheImageAsync(imageUrl, aud.Asin, honorMissingMarker: false);
+                    if (!string.IsNullOrWhiteSpace(downloaded)) imageUrl = BuildApiImagePath(aud.Asin, httpContext, cachedImagePath: downloaded);
                 }
                 else
                 {
                     imageUrl = BuildApiImagePath(aud.Asin, httpContext);
-                    _ = _imageCacheService.DownloadAndCacheImageAsync(aud.ImageUrl ?? imageUrl, aud.Asin);
                 }
             }
         }
@@ -427,8 +435,6 @@ public sealed class SearchResponseMapper
             genres = genres,
             series = series,
             seriesList = series.Select(s => $"{s.name}{(s.position != null ? $" #{s.position}" : "")}").ToList(),
-            matchScore = md?.MatchScore,
-            matchReasons = md?.MatchReasons ?? new List<string>(),
             updatedAt = DateTime.UtcNow.ToString("o")
         };
     }

@@ -41,9 +41,11 @@ scripts/test-backend-docker.sh --filter FullyQualifiedName~RootFolderRelocation
 REBUILD=1 scripts/test-backend-docker.sh    # discard cached build output
 ```
 
-Needs Docker running. First run takes a few minutes to restore and build; after that the suite is about 50 seconds.
+Needs Docker running. First run takes a few minutes to restore and build; after that the suite takes a few minutes.
 
-Current baseline: **3186 passed, 0 failed, 130 skipped**. Any failure is yours.
+Current baseline on 1.11.15, measured on native Linux: **7187 passed, 0 failed, 155 skipped**. Skips vary with the host. Any failure is yours.
+
+Set `LISTENARR_TEST_FUSE_PATH` to a writable directory on a FUSE mount to include the Organize test for unRAID-style shares.
 
 The container builds as root but runs `dotnet test` as an unprivileged user, because several tests assert on permission-denied behaviour and root bypasses the mode bits. Running them as root used to produce two permanent failures that everyone had to remember to ignore. It also means the local run now matches CI, which is unprivileged on ubuntu. The source volume is namespaced by checkout path so worktrees can run the suite concurrently.
 

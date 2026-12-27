@@ -22,14 +22,16 @@ import PasswordInput from '@/components/form/PasswordInput.vue'
 describe('ApiKeyControl', () => {
   beforeEach(async () => {
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
     // Reset imported modules so doMock can take effect for each test
     vi.resetModules()
   })
 
   it('copies to clipboard when copy button clicked', async () => {
     const writeMock = vi.fn().mockResolvedValue(undefined)
-    // @ts-expect-error - provide fake clipboard
-    global.navigator = { clipboard: { writeText: writeMock } } as unknown
+    // jsdom exposes window.navigator as a getter-only property, so stub the
+    // whole global instead of assigning to it directly.
+    vi.stubGlobal('navigator', { clipboard: { writeText: writeMock } })
 
     const { default: ApiKeyControl } = await import('@/components/ui/ApiKeyControl.vue')
     const wrapper = mount(ApiKeyControl, {
@@ -46,8 +48,7 @@ describe('ApiKeyControl', () => {
 
   it('regenerates key and emits update when confirmed', async () => {
     const writeMock = vi.fn().mockResolvedValue(undefined)
-    // @ts-expect-error - override navigator clipboard in jsdom test environment
-    global.navigator = { clipboard: { writeText: writeMock } } as unknown
+    vi.stubGlobal('navigator', { clipboard: { writeText: writeMock } })
 
     const confirmModule = await import('@/composables/useConfirm')
     vi.spyOn(confirmModule, 'showConfirm').mockResolvedValue(true as unknown)
@@ -86,8 +87,7 @@ describe('ApiKeyControl', () => {
 
   it('generates initial key when none exists', async () => {
     const writeMock = vi.fn().mockResolvedValue(undefined)
-    // @ts-expect-error - override navigator clipboard in jsdom test environment
-    global.navigator = { clipboard: { writeText: writeMock } } as unknown
+    vi.stubGlobal('navigator', { clipboard: { writeText: writeMock } })
 
     const confirmModule = await import('@/composables/useConfirm')
     vi.spyOn(confirmModule, 'showConfirm').mockResolvedValue(true as unknown)
@@ -119,5 +119,73 @@ describe('ApiKeyControl', () => {
     expect(wrapper.emitted()['update:apiKey']).toBeTruthy()
     expect(wrapper.emitted()['update:apiKey']![0]).toEqual(['INITKEY'])
     expect(writeMock).toHaveBeenCalledWith('INITKEY')
+  })
+
+  it('reveals the new key after a regeneration', async () => {
+    vi.stubGlobal('navigator', {
+      clipboard: { writeText: vi.fn().mockResolvedValue(undefined) },
+    })
+    const confirmModule = await import('@/composables/useConfirm')
+    vi.spyOn(confirmModule, 'showConfirm').mockResolvedValue(true as unknown)
+    vi.doMock('@/services/api', () => ({
+      apiService: {
+        regenerateApiKey: vi.fn().mockResolvedValue({ apiKey: 'NEWKEY' }),
+        generateInitialApiKey: vi.fn(),
+      },
+    }))
+
+    const { default: ApiKeyControl } = await import('@/components/ui/ApiKeyControl.vue')
+    const wrapper = mount(ApiKeyControl, { props: { apiKey: 'OLDKEY' } })
+    expect(wrapper.find('input.api-key-field').attributes('type')).toBe('password')
+
+    await wrapper.find('button.regen-btn').trigger('click')
+    await new Promise((r) => setTimeout(r, 0))
+
+    expect(wrapper.find('input.api-key-field').attributes('type')).toBe('text')
+  })
+
+  it('still emits the new key and shows no error when the clipboard is unavailable', async () => {
+    // Plain http pages have no navigator.clipboard.
+    vi.stubGlobal('navigator', {})
+    const confirmModule = await import('@/composables/useConfirm')
+    vi.spyOn(confirmModule, 'showConfirm').mockResolvedValue(true as unknown)
+    vi.doMock('@/services/api', () => ({
+      apiService: {
+        regenerateApiKey: vi.fn().mockResolvedValue({ apiKey: 'NEWKEY' }),
+        generateInitialApiKey: vi.fn(),
+      },
+    }))
+    const { useToast } = await import('@/services/toastService')
+    const { toasts } = useToast()
+
+    const { default: ApiKeyControl } = await import('@/components/ui/ApiKeyControl.vue')
+    const wrapper = mount(ApiKeyControl, { props: { apiKey: 'OLDKEY' } })
+    await wrapper.find('button.regen-btn').trigger('click')
+    await new Promise((r) => setTimeout(r, 0))
+
+    expect(wrapper.emitted()['update:apiKey']![0]).toEqual(['NEWKEY'])
+    expect(toasts.filter((t) => t.level === 'error')).toHaveLength(0)
+  })
+
+  it('shows an error toast and emits nothing when the regeneration fails', async () => {
+    const confirmModule = await import('@/composables/useConfirm')
+    vi.spyOn(confirmModule, 'showConfirm').mockResolvedValue(true as unknown)
+    vi.doMock('@/services/api', () => ({
+      apiService: {
+        regenerateApiKey: vi.fn().mockRejectedValue(new Error('refused')),
+        generateInitialApiKey: vi.fn(),
+      },
+    }))
+    const { useToast } = await import('@/services/toastService')
+    const { toasts } = useToast()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const { default: ApiKeyControl } = await import('@/components/ui/ApiKeyControl.vue')
+    const wrapper = mount(ApiKeyControl, { props: { apiKey: 'OLDKEY' } })
+    await wrapper.find('button.regen-btn').trigger('click')
+    await new Promise((r) => setTimeout(r, 0))
+
+    expect(toasts.filter((t) => t.level === 'error')).toHaveLength(1)
+    expect(wrapper.emitted()['update:apiKey']).toBeUndefined()
   })
 })

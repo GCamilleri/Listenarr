@@ -24,7 +24,7 @@ namespace Listenarr.Application.Downloads.Queue
     /// Provides download queues from download clients
     /// Cache results for efficiency
     /// </summary>
-    public partial class DownloadQueueService(
+    public class DownloadQueueService(
         IMemoryCache cache,
         IConfigurationService configurationService,
         IDownloadRepository downloadRepository,
@@ -33,7 +33,6 @@ namespace Listenarr.Application.Downloads.Queue
         ILogger<DownloadQueueService> logger) : IDownloadQueueService
     {
         internal TimeSpan _clientQueueTimeout = TimeSpan.FromSeconds(15);
-        internal TimeSpan _staleSnapshotMaxAge = TimeSpan.FromMinutes(3);
         private readonly int _maxParallelClientPolls = 4;
 
         private const int QueueCacheExpirationSeconds = 10;
@@ -73,7 +72,7 @@ namespace Listenarr.Application.Downloads.Queue
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
                 {
-                    logger.LogDebug(ex, "Failed to load application settings while building queue (non-fatal)");
+                    logger.LogDebug("Failed to load application settings while building queue (non-fatal). Failure={Failure}", ExceptionLogDiagnostics.Describe(ex));
                     return null;
                 }
             });
@@ -82,7 +81,6 @@ namespace Listenarr.Application.Downloads.Queue
             var clientQueueResults = await clientQueuePoller.FetchAsync(
                 enabledClients,
                 _clientQueueTimeout,
-                _staleSnapshotMaxAge,
                 _maxParallelClientPolls);
             var clientStatuses = DownloadQueueSnapshotMapper.BuildClientStatuses(clientQueueResults);
 
@@ -113,15 +111,6 @@ namespace Listenarr.Application.Downloads.Queue
                     }
 
                     var mappedQueueItems = new List<QueueItem>();
-
-                    // Identifiers present in this poll. Used to tell a record that is still bound to
-                    // a live client item apart from one whose item has gone away; neither may be
-                    // rebound on title similarity, but only the first is worth saying so about.
-                    var liveClientItemIds = clientQueue
-                        .Select(item => item.Id)
-                        .Where(id => !string.IsNullOrWhiteSpace(id))
-                        .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
                     foreach (var queueItem in clientQueue)
                     {
                         var ownershipEstablished = false;
@@ -132,10 +121,9 @@ namespace Listenarr.Application.Downloads.Queue
                                 queueItem.CompletionTime = DateTime.UtcNow;
                             }
 
-                            var match = DownloadQueueMetadataMatcher.FindBestMatchingDownload(queueItem, client, allDownloadsForMatching, logger);
-                            if (match != null)
+                            var matchedDownload = DownloadQueueMetadataMatcher.FindBestMatchingDownload(queueItem, client, allDownloadsForMatching, logger);
+                            if (matchedDownload != null)
                             {
-                                var matchedDownload = match.Value.Download;
                                 var originalClientId = queueItem.Id;
                                 ownershipEstablished = true;
 
@@ -146,12 +134,7 @@ namespace Listenarr.Application.Downloads.Queue
                                 // that we already proved belongs to Listenarr.
                                 queueItem.Id = matchedDownload.Id;
 
-                                await PersistDiscoveredClientIdentifiersAsync(
-                                    match.Value,
-                                    client,
-                                    originalClientId,
-                                    allKnownClientItemIds,
-                                    liveClientItemIds);
+                                await PersistDiscoveredClientIdentifiersAsync(matchedDownload, client, originalClientId, allKnownClientItemIds);
 
                                 if (!string.IsNullOrWhiteSpace(matchedDownload.Title))
                                 {
@@ -174,8 +157,7 @@ namespace Listenarr.Application.Downloads.Queue
                                 }
 
                                 logger.LogDebug(
-                                    "Enriched queue item (original: {OriginalId}) with DB metadata from download {DownloadId}",
-                                    originalClientId,
+                                    "Enriched queue item with DB metadata from download {DownloadId}",
                                     matchedDownload.Id);
                             }
                             else
@@ -183,9 +165,7 @@ namespace Listenarr.Application.Downloads.Queue
                                 if (!string.IsNullOrEmpty(queueItem.Id) && allKnownClientItemIds.Contains(queueItem.Id))
                                 {
                                     logger.LogDebug(
-                                        "Queue item {QueueId} '{Title}' has known client ID from a tracked download and will be suppressed to avoid duplication",
-                                        queueItem.Id,
-                                        queueItem.Title);
+                                        "Queue item has known client ID from a tracked download and will be suppressed to avoid duplication");
                                     continue;
                                 }
 
@@ -197,17 +177,13 @@ namespace Listenarr.Application.Downloads.Queue
                                 if (includeCompletedExternal && IsUnmatchedCompletedExternalDisplayCandidate(queueItem))
                                 {
                                     logger.LogDebug(
-                                        "Queue item {QueueId} '{Title}' from client {ClientName} is completed, not tracked by Listenarr, and will be handled by completed external display",
-                                        queueItem.Id,
-                                        queueItem.Title,
+                                        "Queue item from client {ClientName} is completed, not tracked by Listenarr, and will be handled by completed external display",
                                         client.Name ?? client.Id);
                                 }
                                 else
                                 {
                                     logger.LogDebug(
-                                        "Queue item {QueueId} '{Title}' from client {ClientName} is not tracked by Listenarr and will be hidden from Activity",
-                                        queueItem.Id,
-                                        queueItem.Title,
+                                        "Queue item from client {ClientName} is not tracked by Listenarr and will be hidden from Activity",
                                         client.Name ?? client.Id);
                                 }
 
@@ -221,17 +197,15 @@ namespace Listenarr.Application.Downloads.Queue
                             if (ownershipEstablished)
                             {
                                 logger.LogWarning(
-                                    ex,
-                                    "Error enriching matched queue item {QueueId}; including matched Listenarr-owned item",
-                                    queueItem.Id);
+                                    "Error enriching matched queue item; including matched Listenarr-owned item. Failure={Failure}",
+                                    ExceptionLogDiagnostics.Describe(ex));
                                 mappedQueueItems.Add(queueItem);
                                 continue;
                             }
 
                             logger.LogWarning(
-                                ex,
-                                "Error processing unmatched queue item {QueueId}; hiding it from Activity",
-                                queueItem.Id);
+                                "Error processing unmatched queue item; hiding it from Activity. Failure={Failure}",
+                                ExceptionLogDiagnostics.Describe(ex));
                         }
                     }
 
@@ -297,7 +271,7 @@ namespace Listenarr.Application.Downloads.Queue
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
                 {
-                    logger.LogError(ex, "Error getting queue from download client {ClientName}", client.Name);
+                    logger.LogError("Error getting queue from download client {ClientName}. Failure={Failure}", client.Name, ExceptionLogDiagnostics.Describe(ex));
                 }
             }
 
@@ -307,8 +281,16 @@ namespace Listenarr.Application.Downloads.Queue
                 {
                     var existingIds = queueItems.Select(q => q.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
+                    // An unavailable client's records are kept, but not shown, until
+                    // the client answers a live poll again.
+                    var unavailableClientIds = clientQueueResults
+                        .Where(result => result.IsUnavailable)
+                        .Select(result => result.Client.Id)
+                        .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
                     var completedExternal = listenarrDownloads
                         .Where(d => !string.Equals(d.DownloadClientId, DirectDownloadMetadataKeys.ClientId, StringComparison.OrdinalIgnoreCase) && d.Status == DownloadStatus.Completed)
+                        .Where(d => !unavailableClientIds.Contains(d.DownloadClientId ?? string.Empty))
                         .ToList();
 
                     foreach (var download in completedExternal)
@@ -355,7 +337,7 @@ namespace Listenarr.Application.Downloads.Queue
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
                 {
-                    logger.LogWarning(ex, "Error while appending completed external downloads to queue (non-fatal)");
+                    logger.LogWarning("Error while appending completed external downloads to queue (non-fatal). Failure={Failure}", ExceptionLogDiagnostics.Describe(ex));
                 }
             }
 
@@ -430,5 +412,74 @@ namespace Listenarr.Application.Downloads.Queue
             DownloadStatus.Moved => "moved",
             _ => status.ToString().ToLowerInvariant()
         };
+
+        private async Task PersistDiscoveredClientIdentifiersAsync(
+            Download matchedDownload,
+            DownloadClientConfiguration client,
+            string? originalClientId,
+            HashSet<string> allKnownClientItemIds)
+        {
+            if (matchedDownload == null ||
+                string.IsNullOrWhiteSpace(originalClientId) ||
+                string.Equals(originalClientId, matchedDownload.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            matchedDownload.Metadata ??= new Dictionary<string, object>();
+
+            var isTorrentClient =
+                string.Equals(client.Type, "qbittorrent", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(client.Type, "transmission", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(client.Type, "deluge", StringComparison.OrdinalIgnoreCase);
+
+            // Skip the write path when the snapshot already carries every identifier we could learn,
+            // so a normal queue match of an already-recorded download never touches the database.
+            var snapshotClientDownloadId = DownloadQueueMetadataMatcher.GetMetadataString(matchedDownload.Metadata, "ClientDownloadId");
+            var snapshotTorrentHash = isTorrentClient
+                ? DownloadQueueMetadataMatcher.GetMetadataString(matchedDownload.Metadata, "TorrentHash")
+                : null;
+            var snapshotHasAllIdentifiers =
+                !string.IsNullOrWhiteSpace(snapshotClientDownloadId) &&
+                (!isTorrentClient || !string.IsNullOrWhiteSpace(snapshotTorrentHash));
+
+            if (!snapshotHasAllIdentifiers)
+            {
+                // The snapshot predates the download-client request, so a grab may have recorded the
+                // real identifier concurrently. Resolve against current database state in one
+                // conditional write: fill only missing identifiers, and never overwrite a different
+                // recorded one — which would make a later removal delete an unrelated same-title
+                // client item (issue #1055).
+                var saved = await downloadRepository.FillMissingClientIdentifiersAsync(
+                    matchedDownload.Id, originalClientId, isTorrentClient);
+                if (saved != null)
+                {
+                    matchedDownload.Metadata = new Dictionary<string, object>(saved);
+                }
+            }
+
+            // Track the client item ids now associated with this download so later orphan cleanup
+            // can tell a live item from a removed one — but only claim this queue item when the
+            // download actually owns it (it already knew it, or we just filled it), never when it
+            // conflicts with a different recorded identifier.
+            var recordedClientDownloadId = DownloadQueueMetadataMatcher.GetMetadataString(matchedDownload.Metadata, "ClientDownloadId");
+            var recordedTorrentHash = isTorrentClient
+                ? DownloadQueueMetadataMatcher.GetMetadataString(matchedDownload.Metadata, "TorrentHash")
+                : null;
+            var downloadOwnsThisItem =
+                string.Equals(recordedClientDownloadId, originalClientId, StringComparison.OrdinalIgnoreCase) ||
+                (isTorrentClient && string.Equals(recordedTorrentHash, originalClientId, StringComparison.OrdinalIgnoreCase));
+            if (downloadOwnsThisItem)
+            {
+                allKnownClientItemIds.Add(originalClientId);
+            }
+            else
+            {
+                logger.LogDebug(
+                    "Queue item matched download {DownloadId} by title, but it already has a different client identifier; keeping both rather than rebinding to a possibly-unrelated client item",
+                    matchedDownload.Id);
+            }
+        }
+
     }
 }

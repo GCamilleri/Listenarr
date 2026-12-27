@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using Listenarr.Tests.Common;
 using Microsoft.AspNetCore.SignalR;
 
@@ -50,9 +52,13 @@ namespace Listenarr.Tests.Features.Api.Services
         [Fact]
         public async Task ImageCacheCleanupProcessor_RunCycle_IsReplaySafe()
         {
+            // Given
             var imageCacheService = new Mock<IImageCacheService>();
             imageCacheService
                 .Setup(s => s.ClearTempCacheAsync())
+                .Returns(Task.CompletedTask);
+            imageCacheService
+                .Setup(s => s.ClearExpiredMissingMarkersAsync())
                 .Returns(Task.CompletedTask);
 
             _services.AddSingleton(imageCacheService.Object);
@@ -62,10 +68,13 @@ namespace Listenarr.Tests.Features.Api.Services
                 _provider.GetRequiredService<IServiceScopeFactory>(),
                 _provider.GetRequiredService<ILogger<ImageCacheCleanupProcessor>>());
 
+            // When
             await processor.RunCycleAsync(CancellationToken.None);
             await processor.RunCycleAsync(CancellationToken.None);
 
+            // Then
             imageCacheService.Verify(s => s.ClearTempCacheAsync(), Times.Exactly(2));
+            imageCacheService.Verify(s => s.ClearExpiredMissingMarkersAsync(), Times.Exactly(2));
         }
 
         [Fact]
@@ -85,11 +94,10 @@ namespace Listenarr.Tests.Features.Api.Services
                 .Setup(r => r.GetByIdAsync(file.Id, It.IsAny<CancellationToken>()))
                 .ReturnsAsync(file);
             fileRepository
-                .Setup(r => r.DeletePhysicalGenerationAsync(
+                .Setup(r => r.DeletePathStateAsync(
                     file.Id,
                     file.AudiobookId,
-                    file.Path,
-                    file.PhysicalObjectIdentity,
+                    file.CapturePathState(),
                     It.IsAny<CancellationToken>()))
                 .ReturnsAsync(true);
             var audiobookRepository = new Mock<IAudiobookRepository>();
@@ -122,11 +130,10 @@ namespace Listenarr.Tests.Features.Api.Services
 
             await processor.RunCycleAsync(CancellationToken.None);
 
-            fileRepository.Verify(r => r.DeletePhysicalGenerationAsync(
+            fileRepository.Verify(r => r.DeletePathStateAsync(
                 file.Id,
                 file.AudiobookId,
-                file.Path,
-                file.PhysicalObjectIdentity,
+                file.CapturePathState(),
                 It.IsAny<CancellationToken>()), Times.Once);
             metadataService.Verify(s => s.ExtractFileMetadataAsync(It.IsAny<string>()), Times.Never);
         }
@@ -279,12 +286,63 @@ namespace Listenarr.Tests.Features.Api.Services
             Assert.Equal("M4B", result.Format);
         }
 
-        // Replaces UnmatchedScanProcessor_PinnedPathOnly_DoesNotReopenFilesForMetadataEnrichment,
-        // which pinned the defect: a root that authorizes as PinnedPathOnly (SMB, NFS, any
-        // filesystem where statx cannot prove generations) had tag reading and sidecar
-        // reading skipped entirely. Both are read-only work behind a pinned handle.
+        [LinuxFact]
+        [SupportedOSPlatform("linux")]
+        public async Task UnmatchedScanProcessor_UnreadableChild_PreservesReadableResultsAndWarning()
+        {
+            Assert.NotEqual((uint)0, GetEffectiveUserId());
+
+            var root = FileService.GetTempDirectory("unmatched-processor-partial-root");
+            var readableDirectory = Path.Join(root, "Readable Book");
+            var unreadableDirectory = Path.Join(root, "Unreadable Book");
+            Directory.CreateDirectory(readableDirectory);
+            Directory.CreateDirectory(unreadableDirectory);
+            var readableFile = await FileService.GetFileAsync(
+                readableDirectory,
+                "Readable Book.m4b",
+                "audio");
+            await FileService.GetFileAsync(
+                unreadableDirectory,
+                "Unreadable Book.m4b",
+                "audio");
+            await AddAuthorizedRootAsync(root);
+            await CreateApplicationSettings();
+            var queue = new UnmatchedScanQueueService(
+                _provider.GetRequiredService<ILogger<UnmatchedScanQueueService>>(),
+                _provider.GetRequiredService<IFileSystemSemanticsResolver>());
+            CreateHubProxy<SettingsHub>(out var hubContext);
+            var processor = new UnmatchedScanProcessor(
+                queue,
+                _provider.GetRequiredService<IServiceScopeFactory>(),
+                _provider.GetRequiredService<ILogger<UnmatchedScanProcessor>>(),
+                hubContext.Object,
+                _provider.GetRequiredService<IFfmpegService>(),
+                _provider.GetRequiredService<IFileSystemSemanticsResolver>());
+            await queue.EnqueueAsync(root);
+            Assert.True(queue.Reader.TryRead(out var job));
+
+            var originalMode = File.GetUnixFileMode(unreadableDirectory);
+            File.SetUnixFileMode(unreadableDirectory, UnixFileMode.None);
+            try
+            {
+                await processor.ProcessJobAsync(job, CancellationToken.None);
+            }
+            finally
+            {
+                File.SetUnixFileMode(unreadableDirectory, originalMode);
+            }
+
+            Assert.True(queue.TryGetJob(job.Id, out var updatedJob));
+            Assert.Equal("Completed", updatedJob!.Status);
+            var result = Assert.Single(updatedJob.Results!);
+            Assert.Equal(readableFile, result.FullPath);
+            var warning = Assert.Single(updatedJob.Warnings);
+            Assert.Contains("could not be read", warning, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("preserved", warning, StringComparison.OrdinalIgnoreCase);
+        }
+
         [Fact]
-        public async Task UnmatchedScanProcessor_PinnedPathOnly_ResolvesFfprobeAndReadsSidecars()
+        public async Task UnmatchedScanProcessor_PinnedPathOnly_StillReadsPinnedMetadata()
         {
             var root = FileService.GetTempDirectory("unmatched-processor-limited-root");
             var bookDirectory = Path.Join(root, "Author", "2026 - Limited Book");
@@ -329,8 +387,7 @@ namespace Listenarr.Tests.Features.Api.Services
                 _provider.GetRequiredService<IFileSystemSemanticsResolver>());
             CreateHubProxy<SettingsHub>(out var hubContext);
             var ffmpeg = new Mock<IFfmpegService>(MockBehavior.Strict);
-            ffmpeg
-                .Setup(service => service.GetFfprobePathAsync())
+            ffmpeg.Setup(service => service.GetFfprobePathAsync())
                 .ReturnsAsync((string?)null);
             var processor = new UnmatchedScanProcessor(
                 queue,
@@ -351,69 +408,19 @@ namespace Listenarr.Tests.Features.Api.Services
             Assert.Equal(expectedSize, result.Size);
             Assert.Equal("Limited Book", result.Title);
             Assert.Equal("Author", result.Author);
-            Assert.Equal("filesystem-sidecar-description", result.Description);
-            Assert.Equal("filesystem-sidecar-narrator", result.Narrator);
-            Assert.Equal(Path.Join(bookDirectory, "cover.jpg"), result.CoverPath);
-            ffmpeg.Verify(service => service.GetFfprobePathAsync(), Times.Once);
-            ffmpeg.VerifyNoOtherCalls();
-            Assert.NotNull(updatedJob.Diagnostics);
-            Assert.False(updatedJob.Diagnostics!.TagReadingAvailable);
+            Assert.Equal(
+                "filesystem-sidecar-description",
+                result.Description);
+            Assert.Equal(
+                "filesystem-sidecar-narrator",
+                result.Narrator);
+            Assert.Equal(
+                Path.Join(bookDirectory, "cover.jpg"),
+                result.CoverPath);
+            ffmpeg.Verify(
+                service => service.GetFfprobePathAsync(),
+                Times.Once);
             authorization.VerifyAll();
-        }
-
-        [Fact]
-        public async Task UnmatchedScanProcessor_FailingFfprobe_CountsProbeFailuresAndCompletes()
-        {
-            var root = FileService.GetTempDirectory("unmatched-processor-ffprobe-failure");
-            var bookDirectory = Path.Join(root, "Author", "2026 - Broken Tags");
-            Directory.CreateDirectory(bookDirectory);
-            await FileService.GetFileAsync(bookDirectory, "Broken Tags.m4b", "audio");
-            var fakeFfprobe = Path.Join(root, "failing-ffprobe.sh");
-            await File.WriteAllTextAsync(
-                fakeFfprobe,
-                "#!/bin/sh\necho 'Invalid data found when processing input' 1>&2\nexit 1\n");
-            if (!OperatingSystem.IsWindows())
-            {
-                File.SetUnixFileMode(
-                    fakeFfprobe,
-                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            }
-
-            await AddAuthorizedRootAsync(root);
-            await CreateApplicationSettings();
-
-            var queue = new UnmatchedScanQueueService(
-                _provider.GetRequiredService<ILogger<UnmatchedScanQueueService>>(),
-                _provider.GetRequiredService<IFileSystemSemanticsResolver>());
-            CreateHubProxy<SettingsHub>(out var hubContext);
-            var ffmpeg = new Mock<IFfmpegService>(MockBehavior.Strict);
-            ffmpeg
-                .Setup(service => service.GetFfprobePathAsync())
-                .ReturnsAsync(fakeFfprobe);
-            var processor = new UnmatchedScanProcessor(
-                queue,
-                _provider.GetRequiredService<IServiceScopeFactory>(),
-                _provider.GetRequiredService<ILogger<UnmatchedScanProcessor>>(),
-                hubContext.Object,
-                ffmpeg.Object,
-                _provider.GetRequiredService<IFileSystemSemanticsResolver>());
-            await queue.EnqueueAsync(root);
-            Assert.True(queue.Reader.TryRead(out var job));
-
-            await processor.ProcessJobAsync(job, CancellationToken.None);
-
-            Assert.True(queue.TryGetJob(job.Id, out var updatedJob));
-            Assert.Equal("Completed", updatedJob!.Status);
-            var result = Assert.Single(updatedJob.Results!);
-            Assert.Equal("Broken Tags", result.Title);
-            Assert.NotNull(updatedJob.Diagnostics);
-            Assert.True(updatedJob.Diagnostics!.TagReadingAvailable);
-            Assert.Equal(1, updatedJob.Diagnostics.FilesProbed);
-            Assert.Equal(1, updatedJob.Diagnostics.ProbeFailures);
-            Assert.Contains(
-                "Tag reading failed for 1 of 1 files.",
-                updatedJob.Diagnostics.Message,
-                StringComparison.Ordinal);
         }
 
         [Fact]
@@ -479,11 +486,65 @@ namespace Listenarr.Tests.Features.Api.Services
                 bookDirectory,
                 enumeration,
                 semantics,
-                hasDurableGenerationProof: true,
                 CancellationToken.None);
 
             Assert.Equal("authorized description", parsed.Description);
             Assert.Equal("Authorized Narrator", parsed.Narrator);
+            Assert.Equal(coverPath, parsed.CoverPath);
+        }
+
+        [Fact]
+        public async Task UnmatchedScanProcessor_PinnedPathOnlyFolderMetadata_ReadsWithoutPhysicalIdentity()
+        {
+            var root = FileService.GetTempDirectory(
+                "unmatched-pinned-path-only-folder-metadata");
+            var bookDirectory = Path.Join(
+                root,
+                "Author",
+                "2026 - Weak Storage Book");
+            Directory.CreateDirectory(bookDirectory);
+            var audioPath = await FileService.GetFileAsync(
+                bookDirectory,
+                "Weak Storage Book.m4b",
+                "audio");
+            await File.WriteAllTextAsync(
+                Path.Join(bookDirectory, "desc.txt"),
+                "path-only description");
+            await File.WriteAllTextAsync(
+                Path.Join(bookDirectory, "reader.txt"),
+                "Path Only Narrator");
+            var coverPath = await FileService.GetFileAsync(
+                bookDirectory,
+                "cover.jpg",
+                "cover");
+            var semantics = FileSystemPathSemantics.CurrentHostDefault;
+            var canonicalBookDirectory = FileSystemPathIdentity.Canonicalize(
+                bookDirectory,
+                semantics.Syntax);
+            var canonicalAudioPath = FileSystemPathIdentity.Canonicalize(
+                audioPath,
+                semantics.Syntax);
+            var enumeration = new ScanFileDiscovery.EnumerationResult(
+                [canonicalAudioPath],
+                [canonicalBookDirectory],
+                new Dictionary<string, string>(semantics.Comparer),
+                new Dictionary<string, string>(semantics.Comparer),
+                new Dictionary<string, long>(semantics.Comparer)
+                {
+                    [canonicalAudioPath] = 5
+                },
+                []);
+            var parsed = new PathParsedMetadata();
+
+            await UnmatchedScanProcessor.ApplyPinnedFolderMetadataAsync(
+                parsed,
+                bookDirectory,
+                enumeration,
+                semantics,
+                CancellationToken.None);
+
+            Assert.Equal("path-only description", parsed.Description);
+            Assert.Equal("Path Only Narrator", parsed.Narrator);
             Assert.Equal(coverPath, parsed.CoverPath);
         }
 
@@ -566,7 +627,6 @@ namespace Listenarr.Tests.Features.Api.Services
                 parsed.BookFolderPath ?? string.Empty,
                 enumeration,
                 semantics,
-                hasDurableGenerationProof: true,
                 CancellationToken.None);
 
             Assert.Equal(bookDirectory, parsed.BookFolderPath);
@@ -639,7 +699,6 @@ namespace Listenarr.Tests.Features.Api.Services
                     bookDirectory,
                     enumeration,
                     semantics,
-                    hasDurableGenerationProof: true,
                     CancellationToken.None));
 
             Assert.Null(parsed.Description);
@@ -716,7 +775,7 @@ namespace Listenarr.Tests.Features.Api.Services
         }
 
         [Fact]
-        public async Task UnmatchedScanProcessor_AuthorizedRootReplacedBeforeProcessing_FailsClosed()
+        public async Task UnmatchedScanProcessor_AuthorizedRootReplacedBeforeProcessing_UsesCurrentPathAuthority()
         {
             var parent = FileService.GetTempDirectory("unmatched-root-replacement-parent");
             var root = Path.Join(parent, "library");
@@ -745,14 +804,17 @@ namespace Listenarr.Tests.Features.Api.Services
                 "Replacement Book.m4b",
                 "replacement audio");
 
-            await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                processor.ProcessJobAsync(job, CancellationToken.None));
+            await processor.ProcessJobAsync(job, CancellationToken.None);
 
             Assert.True(File.Exists(replacementFile));
             Assert.True(queue.TryGetJob(job.Id, out var updatedJob));
-            Assert.Equal("Processing", updatedJob!.Status);
-            Assert.Null(updatedJob.Results);
+            Assert.Equal("Completed", updatedJob!.Status);
+            var result = Assert.Single(updatedJob.Results!);
+            Assert.Equal(replacementFile, result.FullPath);
         }
+
+        [DllImport("libc", EntryPoint = "geteuid")]
+        private static extern uint GetEffectiveUserId();
 
         private static Mock<IClientProxy> CreateHubProxy<THub>(out Mock<IHubContext<THub>> hubContext)
             where THub : Hub

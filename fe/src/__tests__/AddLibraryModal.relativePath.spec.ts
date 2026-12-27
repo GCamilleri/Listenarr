@@ -26,7 +26,7 @@ vi.mock('@/services/api', () => ({
       .fn()
       .mockResolvedValue({ fullPath: 'C:\\root\\Author\\Title', relativePath: '' }),
     getApplicationSettings: vi.fn().mockResolvedValue({ outputPath: 'C:\\root' }),
-    getQualityProfiles: vi.fn().mockResolvedValue([]),
+    getQualityProfiles: vi.fn().mockResolvedValue([{ id: 1, name: 'Standard', isDefault: true }]),
     getRootFolders: vi.fn().mockResolvedValue([]),
     addToLibrary: vi.fn().mockResolvedValue({ audiobook: { id: 1 } }),
   },
@@ -531,8 +531,8 @@ describe('AddLibraryModal relative path derivation', () => {
     vi.mocked(apiService.addToLibrary)
       .mockImplementationOnce(() => oldAdd.promise)
       .mockImplementationOnce(() => newAdd.promise)
-    const oldBook = { ...fakeBook, asin: 'OLD-ADD', title: 'Old Add Book' }
-    const newBook = { ...fakeBook, asin: 'NEW-ADD', title: 'New Add Book' }
+    const oldBook = { ...fakeBook, asin: 'B0OLDADD01', title: 'Old Add Book' }
+    const newBook = { ...fakeBook, asin: 'B0NEWADD01', title: 'New Add Book' }
     const wrapper = mount(AddLibraryModal, {
       props: { visible: false, book: oldBook },
       attachTo: document.body,

@@ -49,22 +49,13 @@ namespace Listenarr.Application.Downloads.Processing
         public DownloadHashRetrievalService(
             ILogger<DownloadHashRetrievalService> logger,
             IDownloadHistoryRepository historyRepository,
-            IDownloadClientAdapter qbittorrentAdapter,
-            IDownloadClientAdapter transmissionAdapter,
-            IDownloadClientAdapter sabnzbdAdapter,
-            IDownloadClientAdapter nzbgetAdapter)
+            IEnumerable<IDownloadClientAdapter> adapters)
         {
             _logger = logger;
             _historyRepository = historyRepository;
-
-            // Map adapters by protocol type
-            _adapters = new Dictionary<string, IDownloadClientAdapter>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["qbittorrent"] = qbittorrentAdapter,
-                ["transmission"] = transmissionAdapter,
-                ["sabnzbd"] = sabnzbdAdapter,
-                ["nzbget"] = nzbgetAdapter
-            };
+            _adapters = adapters
+                .Where(a => !string.IsNullOrWhiteSpace(a.ClientType))
+                .ToDictionary(a => a.ClientType, StringComparer.OrdinalIgnoreCase);
         }
 
         /// <summary>
@@ -85,8 +76,8 @@ namespace Listenarr.Application.Downloads.Processing
             if (query.RetryCount >= MaxRetries)
             {
                 _logger.LogWarning(
-                    "Hash retrieval exceeded max retries ({MaxRetries}) for download: Title={Title}, Client={Client}",
-                    MaxRetries, query.Title, client.Name);
+                    "Hash retrieval exceeded max retries ({MaxRetries}) for client {Client}",
+                    MaxRetries, client.Name);
                 return null;
             }
 
@@ -95,8 +86,8 @@ namespace Listenarr.Application.Downloads.Processing
             if (elapsed.TotalSeconds > 60)
             {
                 _logger.LogWarning(
-                    "Hash retrieval timeout (60s) exceeded for download: Title={Title}, Elapsed={Elapsed:F1}s",
-                    query.Title, elapsed.TotalSeconds);
+                    "Hash retrieval timeout (60s) exceeded for download. Elapsed={Elapsed:F1}s",
+                    elapsed.TotalSeconds);
                 return null;
             }
 
@@ -112,8 +103,8 @@ namespace Listenarr.Application.Downloads.Processing
                 if (timeSinceLastRetry.TotalSeconds < backoffSeconds)
                 {
                     _logger.LogDebug(
-                        "Skipping hash retrieval - backoff not elapsed. Title={Title}, Retry={RetryCount}, NextIn={NextIn:F1}s",
-                        query.Title, query.RetryCount, backoffSeconds - timeSinceLastRetry.TotalSeconds);
+                        "Skipping hash retrieval - backoff not elapsed. Retry={RetryCount}, NextIn={NextIn:F1}s",
+                        query.RetryCount, backoffSeconds - timeSinceLastRetry.TotalSeconds);
                     return null;
                 }
             }
@@ -135,8 +126,8 @@ namespace Listenarr.Application.Downloads.Processing
             try
             {
                 _logger.LogInformation(
-                    "Attempting hash retrieval (retry {RetryCount}/{MaxRetries}) for: Title={Title}, Client={Client}, Backoff={Backoff:F1}s",
-                    query.RetryCount + 1, MaxRetries, query.Title, client.Name, backoffSeconds);
+                    "Attempting hash retrieval (retry {RetryCount}/{MaxRetries}) for client {Client}, Backoff={Backoff:F1}s",
+                    query.RetryCount + 1, MaxRetries, client.Name, backoffSeconds);
 
                 // Get all items from the client
                 var items = await adapter.GetItemsAsync(client, ct);
@@ -149,8 +140,8 @@ namespace Listenarr.Application.Downloads.Processing
                 if (match != null && !string.IsNullOrEmpty(match.DownloadId))
                 {
                     _logger.LogInformation(
-                        "✅ Hash retrieval successful (retry {RetryCount}): DownloadId={DownloadId}, Title={Title}, Match={MatchTitle}",
-                        query.RetryCount + 1, match.DownloadId, query.Title, match.Title);
+                        "Hash retrieval successful (retry {RetryCount})",
+                        query.RetryCount + 1);
 
                     // Record successful retrieval in history
                     await _historyRepository.AddAsync(new DownloadHistory
@@ -177,16 +168,15 @@ namespace Listenarr.Application.Downloads.Processing
                 }
 
                 _logger.LogDebug(
-                    "Hash not found yet (retry {RetryCount}/{MaxRetries}): Title={Title}, ItemsChecked={ItemCount}",
-                    query.RetryCount + 1, MaxRetries, query.Title, items.Count);
+                    "Hash not found yet (retry {RetryCount}/{MaxRetries}): ItemsChecked={ItemCount}",
+                    query.RetryCount + 1, MaxRetries, items.Count);
 
                 return null;
             }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
             {
-                _logger.LogWarning(ex,
-                    "Error during hash retrieval (retry {RetryCount}): Title={Title}, Client={Client}",
-                    query.RetryCount + 1, query.Title, client.Name);
+                _logger.LogWarning("Error during hash retrieval (retry {RetryCount}) for client {Client} Failure={Failure}",
+                    query.RetryCount + 1, client.Name, ExceptionLogDiagnostics.Describe(ex));
                 return null;
             }
         }

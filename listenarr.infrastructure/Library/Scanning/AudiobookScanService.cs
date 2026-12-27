@@ -1,4 +1,5 @@
 using Listenarr.Domain.Common;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Listenarr.Infrastructure.Library.Scanning;
@@ -12,9 +13,8 @@ internal sealed partial class AudiobookScanService(
     IFileSystem fileSystem,
     IFileSystemSemanticsResolver semanticsResolver,
     IScanPathAuthorizationService pathAuthorizationService,
-    IRootFolderService rootFolderService,
-    ILogger<AudiobookScanService> logger,
-    IWeakStorageScanCandidateStore? weakStorageScanCandidateStore = null)
+    IServiceScopeFactory scopeFactory,
+    ILogger<AudiobookScanService> logger)
     : IAudiobookScanService
 {
     public async Task<AudiobookScanResult> ScanAsync(
@@ -33,7 +33,9 @@ internal sealed partial class AudiobookScanService(
 
         var semantics = await ValidateCommandAsync(command, cancellationToken);
         using var pinnedAuthority = OpenPinnedScanAuthority(command);
-        var audiobook = await audiobookRepository.GetForScanAsync(
+        // Keep discovery's view detached from EF's transactional claim state:
+        // a rolled-back insert must not mutate the scan's working placement.
+        var audiobook = await audiobookRepository.GetForScanSnapshotAsync(
             command.AudiobookId,
             cancellationToken)
             ?? throw new InvalidOperationException(
@@ -52,6 +54,9 @@ internal sealed partial class AudiobookScanService(
             diagnostics,
             cancellationToken);
 
+        // Keep only the authorized hierarchy pinned across discovery. Individual
+        // files and descendant directories close after inspection and reopen when
+        // needed; a scan-wide handle per entry would exhaust large libraries.
         var discovery = ScanFileDiscovery.Discover(
             fileSystem,
             command.ScanRoot,
@@ -62,7 +67,7 @@ internal sealed partial class AudiobookScanService(
             resolvedExistingPaths.Values,
             ownershipMap,
             pinnedAuthority.Root,
-            command.ScanPhysicalIdentity.HasDurableGenerationProof);
+            requireDurableGenerationProof: false);
         discovery = await EnrichWithMetadataAsync(
             command,
             pinnedAuthority,
@@ -82,61 +87,41 @@ internal sealed partial class AudiobookScanService(
         ValidateDiscoverySnapshot(command, pinnedAuthority, discovery);
 
         var previousBasePath = audiobook.BasePath;
-        var effectiveBasePath = await ApplyBasePathPlanAsync(
+        var plannedBasePath = PlanInitialBasePath(
             command,
             audiobook,
-            existingFiles,
             discovery,
+            existingFiles.Count,
+            resolvedExistingPaths.Values,
             semantics,
-            diagnostics,
-            cancellationToken);
+            diagnostics);
         var trackedPaths = resolvedExistingPaths.Values.ToHashSet(
             semantics.Comparer);
         var attributedPaths = discovery.AttributedFiles.ToHashSet(
             semantics.Comparer);
-        var createdCount = await ClaimAttributedFilesAsync(
-            command,
-            pinnedAuthority,
-            audiobook,
-            discovery,
-            discovery.AttributedFiles
-                .Where(path => !trackedPaths.Contains(path))
-                .ToList(),
-            command.Source,
-            cancellationToken);
-        var hasDurableAttributedOwnership = createdCount > 0
-            || trackedPaths.Any(attributedPaths.Contains);
-        if (!hasDurableAttributedOwnership
-            && discovery.AttributedFiles.Count > 0)
+        var initializePlacement = !PathsEquivalent(previousBasePath, plannedBasePath, semantics);
+        if (initializePlacement && trackedPaths.Any(attributedPaths.Contains))
         {
-            var currentFiles = await fileRepository.GetByAudiobookIdAsync(
-                audiobook.Id,
-                cancellationToken);
-            var currentResolvedPaths = ResolveExistingPaths(
-                audiobook,
-                currentFiles,
-                semantics,
-                []);
-            hasDurableAttributedOwnership = currentResolvedPaths.Values
-                .Any(attributedPaths.Contains);
-        }
-
-        if (!hasDurableAttributedOwnership
-            && discovery.AttributedFiles.Count > 0
-            && !PathsEquivalent(previousBasePath, effectiveBasePath, semantics))
-        {
-            audiobook.BasePath = previousBasePath;
-            if (!await audiobookRepository.UpdateAsync(audiobook))
-            {
+            // Existing attributed ownership is already durable. No new
+            // claim is required to justify initialization from that evidence.
+            if (!await audiobookRepository.TryUpdateBasePathAsync(
+                    audiobook.Id, previousBasePath, plannedBasePath, cancellationToken))
                 throw new InvalidOperationException(
-                    "The scan BasePath rollback could not be persisted.");
-            }
-
-            effectiveBasePath = previousBasePath;
-            diagnostics.Add(new AudiobookScanDiagnostic(
-                "BasePathRolledBack",
-                previousBasePath,
-                "No attributed file ownership claim succeeded; the planned BasePath change was rolled back."));
+                    "The audiobook placement changed while the scan was planning its initial directory.");
+            audiobook.BasePath = plannedBasePath;
+        }
+        var createdCount = await ClaimAttributedFilesAsync(
+            command, pinnedAuthority, audiobook, discovery,
+            discovery.AttributedFiles.Where(path => !trackedPaths.Contains(path)).ToList(),
+            command.Source, initializePlacement ? plannedBasePath : null, cancellationToken);
+        if (initializePlacement && string.IsNullOrWhiteSpace(audiobook.BasePath))
+        {
+            var persisted = await audiobookRepository.GetForScanSnapshotAsync(audiobook.Id, cancellationToken);
+            audiobook.BasePath = persisted?.BasePath;
+            if (string.IsNullOrWhiteSpace(audiobook.BasePath))
+                diagnostics.Add(new AudiobookScanDiagnostic(
+                    "InitialPlacementNotCommitted", previousBasePath,
+                    "No attributed file ownership claim succeeded; placement was not initialized."));
         }
 
         await ValidateCommandAsync(command, cancellationToken);
@@ -170,11 +155,10 @@ internal sealed partial class AudiobookScanService(
             discovery.AttributedFiles,
             createdCount,
             removedFiles,
-            effectiveBasePath,
+            refreshed.BasePath,
             discovery.IsComplete,
             command.AllowReconciliation
                 && command.IsAuthoritativeScope
-                && command.ScanPhysicalIdentity.HasDurableGenerationProof
                 && discovery.CanReconcile,
             diagnostics);
     }
@@ -188,8 +172,7 @@ internal sealed partial class AudiobookScanService(
             command.ScanRoot,
             cancellationToken);
         if (!currentAuthorization.IsAuthorized
-            || !currentAuthorization.Identity.HasValue
-            || !currentAuthorization.PhysicalIdentity.HasValue)
+            || !currentAuthorization.Identity.HasValue)
         {
             throw new InvalidOperationException(
                 currentAuthorization.Error
@@ -204,13 +187,9 @@ internal sealed partial class AudiobookScanService(
                 "The configured scan-root authority changed after authorization.");
         }
 
-        if (command.ScanPhysicalIdentity
-            != currentAuthorization.PhysicalIdentity.Value)
-        {
-            throw new InvalidOperationException(
-                "The physical scan-root generation changed after authorization.");
-        }
-
+        // Persisted scan-path physical identity is legacy diagnostic
+        // information only. Current path semantics plus the live pinned hierarchy
+        // authorize this scan operation.
         if (!fileSystem.DirectoryExists(command.ScanRoot))
         {
             throw new DirectoryNotFoundException(
@@ -258,6 +237,7 @@ internal sealed partial class AudiobookScanService(
         ScanDiscoveryResult discovery,
         IReadOnlyCollection<string> attributedFiles,
         string source,
+        string? plannedInitialBasePath,
         CancellationToken cancellationToken)
     {
         var created = 0;
@@ -265,23 +245,34 @@ internal sealed partial class AudiobookScanService(
         {
             cancellationToken.ThrowIfCancellationRequested();
             await ValidateCommandAsync(command, cancellationToken);
-            ValidateDiscoveredPathParent(
-                command,
-                pinnedAuthority,
-                discovery,
-                filePath);
             try
             {
+                ValidateDiscoveredPathParent(
+                    command,
+                    pinnedAuthority,
+                    discovery,
+                    filePath);
                 using var registrationLease = OpenPinnedMetadataFile(
                     command,
                     pinnedAuthority,
                     discovery,
                     filePath);
-                var createdFile = await fileService.EnsureAudiobookFileAsync(
-                    audiobook,
-                    registrationLease,
-                    source,
-                    cancellationToken);
+                bool createdFile;
+                if (plannedInitialBasePath != null && string.IsNullOrWhiteSpace(audiobook.BasePath))
+                {
+                    // An aborted EF transaction can leave its context unable to
+                    // accept another claim. Keep each initial claim independent
+                    // of the scan and of later candidates.
+                    using var claimScope = scopeFactory.CreateScope();
+                    createdFile = await claimScope.ServiceProvider.GetRequiredService<IAudiobookFileService>()
+                        .ClaimScannedFileWithInitialPlacementAsync(
+                            audiobook, registrationLease, plannedInitialBasePath, source, cancellationToken);
+                }
+                else
+                {
+                    createdFile = await fileService.EnsureAudiobookFileAsync(
+                        audiobook, registrationLease, source, cancellationToken);
+                }
 
                 if (createdFile)
                 {

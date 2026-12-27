@@ -9,6 +9,7 @@
  */
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
+using Polly.CircuitBreaker;
 
 namespace Listenarr.Infrastructure.DownloadClients.Qbittorrent
 {
@@ -18,16 +19,22 @@ namespace Listenarr.Infrastructure.DownloadClients.Qbittorrent
         ILogger<QbittorrentAdapter> logger,
         string clientType)
     {
-        public async Task<List<QueueItem>> GetQueueAsync(DownloadClientConfiguration client, List<string> ids, CancellationToken ct = default)
+        private static readonly JsonSerializerOptions s_completeSnapshotJson = new() { AllowDuplicateProperties = false };
+
+        public async Task<List<QueueItem>> GetQueueAsync(DownloadClientConfiguration client, List<string> ids, CancellationToken ct = default, bool ignoreCategory = false)
+            => (await GetQueueSnapshotAsync(client, ids, ct, ignoreCategory)).Items;
+
+        public async Task<DownloadClientQueueSnapshot> GetQueueSnapshotAsync(DownloadClientConfiguration client, List<string> ids, CancellationToken ct = default, bool ignoreCategory = false)
         {
             var items = new List<QueueItem>();
-            if (client == null) return items;
+            if (client == null) return DownloadClientQueueSnapshot.Complete(items);
 
-            var isMonitorPoll = ids.Count > 0;
-            var baseUrl = DownloadClientUriBuilder.BuildAuthority(client);
+            // Cleared whenever the client may hold torrents that did not make it into items.
+            var isComplete = true;
 
             try
             {
+                var baseUrl = QBittorrentHelpers.BuildBaseUrl(client);
                 using var httpClient = httpClientFactory.CreateClient(clientType);
                 try
                 {
@@ -36,17 +43,20 @@ namespace Listenarr.Infrastructure.DownloadClients.Qbittorrent
                 catch (QbittorrentException exception)
                 {
                     var message = $"qBittorrent authentication failed for client {LogRedaction.SanitizeText(client.Id)}.";
-                    logger.LogWarning(exception, "qBittorrent authentication failed for client {ClientId}", LogRedaction.SanitizeText(client.Id));
-                    if (isMonitorPoll)
-                    {
-                        throw new DownloadClientAdapterPollingException(message, exception);
-                    }
-                    return items;
+                    logger.LogWarning("qBittorrent authentication failed for client {ClientId} Failure={Failure}", LogRedaction.SanitizeText(client.Id), ExceptionLogDiagnostics.Describe(exception));
+                    throw new DownloadClientAdapterPollingException(message, exception);
                 }
 
                 // Limit fields returned to reduce memory usage.
-                var fields = "name,progress,size,downloaded,dlspeed,eta,state,hash,added_on,num_seeds,num_leechs,ratio,save_path";
-                var categoryFilter = QBittorrentHelpers.BuildCategoryParameter(client.Settings, "&");
+                var fields = ignoreCategory
+                    ? "hash"
+                    : "name,progress,size,downloaded,dlspeed,eta,state,hash,added_on,num_seeds,num_leechs,ratio,save_path";
+                // Tracked lookups for orphan cleanup ignore the category, so a tracked
+                // torrent stays visible after its category changes. Display and
+                // discovery keep the category filter.
+                var categoryFilter = ignoreCategory
+                    ? string.Empty
+                    : QBittorrentHelpers.BuildCategoryParameter(client.Settings, "&");
 
                 var category = client.Settings?.TryGetValue("category", out var categoryObj) is true
                     ? categoryObj?.ToString()
@@ -60,16 +70,12 @@ namespace Listenarr.Infrastructure.DownloadClients.Qbittorrent
                     ? $"&hashes={Uri.EscapeDataString(string.Join('|', ids.Select(id => id.ToLowerInvariant())))}"
                     : string.Empty;
 
-                using var torrentsResp = await httpClient.GetAsync($"{baseUrl}/api/v2/torrents/info?fields={Uri.EscapeDataString(fields)}{categoryFilter}{hashesFilter}", ct);
+                using var torrentsResp = await HttpDiagnosticContext.SendQbittorrentAsync(httpClient, HttpMethod.Get, $"{baseUrl}/api/v2/torrents/info?fields={Uri.EscapeDataString(fields)}{categoryFilter}{hashesFilter}", DiagnosticHttpRoute.QbittorrentInfo, client, ct);
                 if (!torrentsResp.IsSuccessStatusCode)
                 {
                     var message = $"qBittorrent queue request failed with status {torrentsResp.StatusCode} for client {LogRedaction.SanitizeText(client.Id)}.";
                     logger.LogWarning("qBittorrent queue request failed with status {Status} for client {ClientId}", torrentsResp.StatusCode, LogRedaction.SanitizeText(client.Id));
-                    if (isMonitorPoll)
-                    {
-                        throw new DownloadClientAdapterPollingException(message);
-                    }
-                    return items;
+                    throw new DownloadClientAdapterPollingException(message);
                 }
 
                 var json = await torrentsResp.Content.ReadAsStringAsync(ct);
@@ -77,38 +83,82 @@ namespace Listenarr.Infrastructure.DownloadClients.Qbittorrent
                 {
                     var message = $"qBittorrent returned an empty queue response for client {LogRedaction.SanitizeText(client.Id)}.";
                     logger.LogWarning("qBittorrent returned an empty queue response for client {ClientId}", LogRedaction.SanitizeText(client.Id));
-                    if (isMonitorPoll)
-                    {
-                        throw new DownloadClientAdapterPollingException(message);
-                    }
-                    return items;
+                    throw new DownloadClientAdapterPollingException(message);
                 }
 
-                var torrents = JsonSerializer.Deserialize<List<Dictionary<string, JsonElement>>>(json);
+                var jsonOptions = ids.Count == 0 || ignoreCategory ? s_completeSnapshotJson : null;
+                var torrents = JsonSerializer.Deserialize<List<Dictionary<string, JsonElement>>>(json, jsonOptions);
                 if (torrents == null)
                 {
                     var message = $"qBittorrent returned an invalid queue response for client {LogRedaction.SanitizeText(client.Id)}.";
                     logger.LogWarning("qBittorrent returned an invalid queue response for client {ClientId}", LogRedaction.SanitizeText(client.Id));
-                    if (isMonitorPoll)
-                    {
-                        throw new DownloadClientAdapterPollingException(message);
-                    }
-                    return items;
+                    throw new DownloadClientAdapterPollingException(message);
                 }
 
                 foreach (var torrent in torrents)
                 {
-                    var hash = torrent.TryGetValue("hash", out var hashEl) ? hashEl.GetString() ?? string.Empty : string.Empty;
-
-                    List<Dictionary<string, JsonElement>> files = [];
-                    using var filesResp = await httpClient.GetAsync($"{baseUrl}/api/v2/torrents/files?hash={hash}", ct);
-                    if (filesResp.IsSuccessStatusCode)
+                    if (torrent == null || !torrent.TryGetValue("hash", out var hashEl) ||
+                        hashEl.ValueKind != JsonValueKind.String || hashEl.GetString() is not { } hash ||
+                        string.IsNullOrWhiteSpace(hash))
                     {
-                        var filesJson = await filesResp.Content.ReadAsStringAsync(ct);
-                        files = JsonSerializer.Deserialize<List<Dictionary<string, JsonElement>>>(filesJson) ?? [];
+                        if (ignoreCategory)
+                        {
+                            throw new DownloadClientAdapterPollingException("qBittorrent returned a tracked lookup entry with no readable hash.");
+                        }
+
+                        isComplete = false;
+                        continue;
                     }
 
-                    items.Add(QbittorrentResponseMapper.MapQueueItem(torrent, client, files));
+                    if (ignoreCategory)
+                    {
+                        items.Add(new QueueItem { Id = hash });
+                        continue;
+                    }
+
+                    // One torrent that cannot be read must not take the rest of the response with
+                    // it. Without this, an exception raised while mapping torrent N escapes the
+                    // loop and is caught only by the handler below, so torrents N..end are dropped
+                    // while the poll still reports itself as a healthy live snapshot: the queue
+                    // simply appears shorter, with nothing to say a row was lost.
+                    //
+                    // HttpRequestException is excluded on purpose. The per-torrent files request
+                    // sits inside this block, and a transport failure there means the client went
+                    // away mid-poll, not that this torrent is unreadable. Swallowing it would log
+                    // one warning per remaining torrent and hand the caller a short queue that
+                    // still claims to be a healthy live snapshot, which is the failure this guard
+                    // exists to stop. An error status from that request is already handled by the
+                    // IsSuccessStatusCode check and does not reach here.
+                    //
+                    // BrokenCircuitException is excluded for the same reason. When the client's
+                    // circuit breaker opens after the torrent list arrives, every files request
+                    // that follows is rejected with it, and it does not derive from
+                    // HttpRequestException.
+                    try
+                    {
+                        List<Dictionary<string, JsonElement>> files = [];
+                        using var filesResp = await HttpDiagnosticContext.SendQbittorrentAsync(httpClient, HttpMethod.Get, $"{baseUrl}/api/v2/torrents/files?hash={Uri.EscapeDataString(hash)}", DiagnosticHttpRoute.QbittorrentFiles, client, ct);
+                        if (filesResp.IsSuccessStatusCode)
+                        {
+                            var filesJson = await filesResp.Content.ReadAsStringAsync(ct);
+                            files = JsonSerializer.Deserialize<List<Dictionary<string, JsonElement>>>(filesJson) ?? [];
+                        }
+
+                        items.Add(QbittorrentResponseMapper.MapQueueItem(torrent, client, files));
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException && ex is not HttpRequestException && ex is not BrokenCircuitException && ex is not OutOfMemoryException && ex is not StackOverflowException)
+                    {
+                        // Debug rather than Warning. A torrent whose fields the mapper cannot read
+                        // does not heal, so this fires once per torrent on every poll for as long
+                        // as the torrent sits in the client, and the operator has nothing to act
+                        // on. TransmissionQueueFetchWorkflow logs the same condition at Debug for
+                        // the same reason. The torrent's absence from the queue stays observable.
+                        logger.LogDebug(
+                            "Skipping unreadable qBittorrent torrent for client {ClientId}; the rest of the queue is unaffected. Failure={Failure}",
+                            LogRedaction.SanitizeText(client.Id),
+                            ExceptionLogDiagnostics.Describe(ex));
+                        isComplete = false;
+                    }
                 }
             }
             catch (DownloadClientAdapterPollingException)
@@ -117,14 +167,11 @@ namespace Listenarr.Infrastructure.DownloadClients.Qbittorrent
             }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
             {
-                logger.LogWarning(ex, "Error getting qBittorrent queue - client may be unreachable");
-                if (isMonitorPoll)
-                {
-                    throw new DownloadClientAdapterPollingException("Error polling qBittorrent queue.", ex);
-                }
+                logger.LogWarning("Error getting qBittorrent queue - client may be unreachable Failure={Failure}", ExceptionLogDiagnostics.Describe(ex));
+                throw new DownloadClientAdapterPollingException("Error polling qBittorrent queue.", ex);
             }
 
-            return FilterByIds(items, ids);
+            return new DownloadClientQueueSnapshot(FilterByIds(items, ids), isComplete);
         }
 
         private static List<QueueItem> FilterByIds(List<QueueItem> items, List<string> ids)

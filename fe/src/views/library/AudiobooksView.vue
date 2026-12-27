@@ -61,18 +61,27 @@
               : ''
           }}
         </span>
-        <div class="group-dropdown" v-if="audiobooks.length > 0">
+        <div class="group-dropdown" v-if="rawAudiobooksLength > 0">
           <button class="toolbar-btn group-btn" @click="showGroupMenu = !showGroupMenu">
-            <PhBook v-if="groupBy === 'books'" />
+            <PhWarning v-if="brokenOnly" />
+            <PhBook v-else-if="groupBy === 'books'" />
             <PhUser v-else-if="groupBy === 'authors'" />
             <PhBooks v-else />
-            {{ groupBy === 'books' ? 'Books' : groupBy === 'authors' ? 'Authors' : 'Series' }}
+            {{
+              brokenOnly
+                ? 'Broken books'
+                : groupBy === 'books'
+                  ? 'Books'
+                  : groupBy === 'authors'
+                    ? 'Authors'
+                    : 'Series'
+            }}
             <PhCaretDown />
           </button>
           <div v-if="showGroupMenu" class="group-menu">
             <button
               class="menu-item"
-              :class="{ active: groupBy === 'books' }"
+              :class="{ active: groupBy === 'books' && !brokenOnly }"
               @click="setGroupBy('books')"
             >
               <PhBook />
@@ -94,6 +103,18 @@
               <PhBooks />
               Series
             </button>
+            <!-- Temporary help until the Issues page: books Audible can't fetch metadata for, to
+                 repair -->
+            <button
+              class="menu-item"
+              :class="{ active: brokenOnly }"
+              title="Books Audible can't fetch metadata for (no title, no author, no ASIN or one that isn't an ASIN, or no region), each with its reasons. A temporary shortcut until the Issues page."
+              data-testid="group-broken"
+              @click="setGroupBy('books', { brokenOnly: true })"
+            >
+              <PhWarning />
+              Broken books
+            </button>
           </div>
         </div>
         <button class="toolbar-btn" @click="refreshLibrary">
@@ -105,24 +126,50 @@
           Clear Selection
         </button>
         <button
-          v-if="audiobooks.length > 0 && selectedCount === 0"
+          v-if="shownBookIds.size > 0 && selectedShownCount === 0"
           class="toolbar-btn"
-          @click="libraryStore.selectAll()"
+          data-testid="select-all-audiobooks"
+          :disabled="!libraryReady"
+          @click="selectAllBooks"
         >
           <PhCheckSquare />
           Select All
         </button>
-        <button v-if="selectedCount > 0" class="toolbar-btn edit-btn" @click="showBulkEdit">
+        <button
+          v-if="selectedShownCount > 0"
+          class="toolbar-btn edit-btn"
+          :disabled="!libraryReady"
+          @click="showBulkEdit"
+        >
           <PhPencil />
           Edit Selected
         </button>
-        <button v-if="selectedCount > 0" class="toolbar-btn" @click="showOrganize">
+        <button
+          v-if="selectedShownCount > 0"
+          class="toolbar-btn"
+          :disabled="!libraryReady"
+          @click="showOrganize"
+        >
           <PhFolderOpen />
           Organize Selected
         </button>
-        <button v-if="selectedCount > 0" class="toolbar-btn delete-btn" @click="confirmBulkDelete">
+        <button
+          v-if="selectedShownCount > 0"
+          class="toolbar-btn repair-btn"
+          :disabled="!libraryReady"
+          @click="showRepair"
+        >
+          <PhWrench />
+          Repair Selected ({{ selectedShownCount }})
+        </button>
+        <button
+          v-if="selectedShownCount > 0"
+          class="toolbar-btn delete-btn"
+          :disabled="!libraryReady"
+          @click="confirmBulkDelete"
+        >
           <PhTrash />
-          Delete Selected ({{ selectedCount }})
+          Delete Selected ({{ selectedShownCount }})
         </button>
       </div>
       <div class="toolbar-right">
@@ -189,6 +236,20 @@
           <PhPlus v-else />
           {{ !hasRootFolderConfigured ? 'Go to Settings' : 'Add Audiobooks' }}
         </router-link>
+      </template>
+    </EmptyState>
+
+    <!-- Broken books: none left to repair (in the current search and filters) -->
+    <EmptyState
+      v-else-if="audiobooks.length === 0 && brokenOnly"
+      title="No broken books"
+      message="Every book shown has a title and a valid ASIN."
+    >
+      <template #icon>
+        <PhCheckCircle :size="48" />
+      </template>
+      <template #action>
+        <button class="btn btn-primary" @click="setGroupBy('books')">Show all books</button>
       </template>
     </EmptyState>
 
@@ -495,6 +556,17 @@
                   </button>
                 </div>
               </div>
+              <!-- Why the server considers the book broken: always shown under the cover, in the
+                   "Broken books" group (the overlay only appears on hover) -->
+              <div
+                v-if="brokenOnly && audiobook.brokenReasons?.length"
+                class="broken-reasons grid-broken-reasons"
+                data-testid="broken-reasons"
+              >
+                <span v-for="reason in audiobook.brokenReasons" :key="reason" class="broken-reason">
+                  {{ brokenReasonLabel(reason) }}
+                </span>
+              </div>
               <!-- Extra details shown physically under poster when toggle is enabled -->
               <div v-if="showItemDetails" class="grid-bottom-details">
                 <div class="detail-line title">{{ safeText(audiobook.title) }}</div>
@@ -588,6 +660,15 @@
                   audiobook.authors?.map((author) => safeText(author)).join(', ') ||
                   'Unknown Author'
                 }}
+              </div>
+              <div
+                v-if="brokenOnly && audiobook.brokenReasons?.length"
+                class="broken-reasons"
+                data-testid="broken-reasons"
+              >
+                <span v-for="reason in audiobook.brokenReasons" :key="reason" class="broken-reason">
+                  {{ brokenReasonLabel(reason) }}
+                </span>
               </div>
               <div v-if="showItemDetails" class="list-extra-details">
                 <div v-if="formatSeriesMemberships(audiobook)" class="detail-line small">
@@ -686,9 +767,9 @@
     <!-- Bulk Edit Modal -->
     <BulkEditModal
       :is-open="showBulkEditModal"
-      :selected-count="selectedCount"
-      :selected-ids="libraryStore.selectedIds"
-      :selected-ids-ordered="orderedSelectedIds"
+      :selected-count="bulkEditIds.size"
+      :selected-ids="bulkEditIds"
+      :selected-ids-ordered="orderedBulkEditIds"
       @close="closeBulkEdit"
       @saved="handleBulkEditSaved"
       @organize="organizeAfterBulkEdit"
@@ -705,8 +786,20 @@
     <RenamePreviewModal
       :visible="showOrganizeModal"
       :audiobook-ids="organizeAudiobookIds"
+      :title="isOrganizeFromRepair ? REPAIR_ORGANIZE_TITLE : undefined"
+      :can-go-back="isOrganizeFromRepair"
+      @back="backToRepair"
       @close="closeOrganize"
       @done="handleOrganizeDone"
+    />
+
+    <RepairBooksModal
+      :visible="showRepairModal"
+      :audiobook-ids="repairAudiobookIds"
+      :is-resumed="isRepairResumed"
+      @close="showRepairModal = false"
+      @done="handleRepairDone"
+      @organize="organizeRepaired"
     />
 
     <!-- Custom Filter Modal -->
@@ -788,7 +881,10 @@
             </label>
           </div>
           <p v-if="deleteCapabilities?.reason" class="warning-text">
-            {{ deleteCapabilities.reason }} The audiobook can still be removed from the library.
+            {{ deleteCapabilities.reason }}
+            <span v-if="deleteCapabilities.canRemoveFromLibrary">
+              The audiobook can still be removed from the library.
+            </span>
           </p>
         </div>
       </template>
@@ -822,6 +918,9 @@ import {
   PhUser,
   PhBooks,
   PhFolderOpen,
+  PhWrench,
+  PhWarning,
+  PhCheckCircle,
 } from '@phosphor-icons/vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useLibraryStore } from '@/stores/library'
@@ -832,16 +931,18 @@ import { useFilesystemReadinessStore } from '@/stores/filesystemReadiness'
 import { apiService } from '@/services/api'
 import { buildApiPath } from '@/services/apiBase'
 import { logger } from '@/utils/logger'
+import { brokenReasonLabel } from '@/utils/brokenBookReasons'
 import BulkEditModal from '@/components/domain/collection/BulkEditModal.vue'
 import EditAudiobookModal from '@/components/domain/audiobook/EditAudiobookModal.vue'
 import RenamePreviewModal from '@/components/domain/organize/RenamePreviewModal.vue'
+import RepairBooksModal from '@/components/domain/repair/RepairBooksModal.vue'
+import { REPAIR_ORGANIZE_TITLE } from '@/utils/repair'
 import DeleteConfirmationModal from '@/components/feedback/DeleteConfirmationModal.vue'
 import CustomSelect from '@/components/form/CustomSelect.vue'
 import FiltersDropdown from '@/components/ui/FiltersDropdown.vue'
 import CustomFilterModal from '@/components/domain/collection/CustomFilterModal.vue'
 import { EmptyState } from '@/components/base'
 import { showConfirm } from '@/composables/useConfirm'
-import { preparePhysicalDeleteRetry } from '@/composables/useMutationSemanticsConfirmation'
 import type {
   Audiobook,
   AudiobookDeleteCapabilities,
@@ -1064,6 +1165,9 @@ const filteredAndSortedAudiobooks = computed(() => {
     )
   })
 
+  // "Broken books": the books the server gives reasons for
+  if (brokenOnly.value) filtered = filtered.filter((b) => (b.brokenReasons?.length ?? 0) > 0)
+
   // Apply selected filter (built-in or custom)
   if (selectedFilterId.value) {
     const sid = selectedFilterId.value
@@ -1074,10 +1178,9 @@ const filteredAndSortedAudiobooks = computed(() => {
     } else if (sid === 'missing') {
       filtered = filtered.filter((b) => getAudiobookStatus(b) === 'no-file')
     } else if (sid === 'recent') {
-      // For now: approximate by publishYear being this year or last year
       const thisYear = new Date().getFullYear()
       filtered = filtered.filter((b) => {
-        const y = Number(b.publishYear || 0)
+        const y = new Date(b.added ?? '').getFullYear()
         return !isNaN(y) && (y === thisYear || y === thisYear - 1)
       })
     } else {
@@ -1191,6 +1294,17 @@ const filteredAndSortedAudiobooks = computed(() => {
         av = getAudiobookStatus(a)
         bv = getAudiobookStatus(b)
         break
+      case 'added': {
+        const aTime = a.added ? Date.parse(a.added) : Number.NaN
+        const bTime = b.added ? Date.parse(b.added) : Number.NaN
+        const aHasDate = Number.isFinite(aTime)
+        const bHasDate = Number.isFinite(bTime)
+
+        if (!aHasDate && !bHasDate) return 0
+        if (!aHasDate) return 1
+        if (!bHasDate) return -1
+        return (aTime - bTime) * (sortOrder.value === 'asc' ? 1 : -1)
+      }
     }
 
     if (typeof av === 'boolean' && typeof bv === 'boolean') {
@@ -1333,12 +1447,21 @@ const GROUP_BY_MODES = ['books', 'authors', 'series'] as const
 type GroupByMode = (typeof GROUP_BY_MODES)[number]
 const DEFAULT_VISIBLE_RANGE_END = 20
 const groupBy = ref<'books' | 'authors' | 'series'>('books')
+// "Broken books": the Books group showing only the books to repair (group=broken in the address)
+const BROKEN_GROUP = 'broken'
+const brokenOnly = ref(false)
 const showGroupMenu = ref(false)
 
 function normalizeGroupBy(value: unknown): GroupByMode | null {
+  if (value === BROKEN_GROUP) return 'books'
   return typeof value === 'string' && GROUP_BY_MODES.includes(value as GroupByMode)
     ? (value as GroupByMode)
     : null
+}
+
+// The group as the address and the saved preference name it
+function groupQueryValue(): string {
+  return brokenOnly.value ? BROKEN_GROUP : groupBy.value
 }
 
 // --- GroupBy and SortKey Initialization ---
@@ -1348,22 +1471,33 @@ try {
   const storedGroup = normalizeGroupBy(stored)
   if (storedGroup) {
     groupBy.value = storedGroup
+    brokenOnly.value = stored === BROKEN_GROUP
   }
   const initialGroup = normalizeGroupBy(route.query.group)
-  if (initialGroup && initialGroup !== groupBy.value) {
+  if (initialGroup) {
     groupBy.value = initialGroup
+    brokenOnly.value = route.query.group === BROKEN_GROUP
   }
   // No need to set sortKey/order here; handled per-group below
   if (!initialGroup) {
-    router.replace({ path: '/audiobooks', query: { group: groupBy.value } })
-  } else if (route.query.group !== initialGroup) {
-    router.replace({ path: '/audiobooks', query: { ...(route.query || {}), group: initialGroup } })
+    router.replace({ path: '/audiobooks', query: { group: groupQueryValue() } })
+  } else if (route.query.group !== groupQueryValue()) {
+    router.replace({
+      path: '/audiobooks',
+      query: { ...(route.query || {}), group: groupQueryValue() },
+    })
   }
 } catch {}
 
+watch(brokenOnly, () => {
+  try {
+    localStorage.setItem(GROUP_BY_KEY, groupQueryValue())
+  } catch {}
+})
+
 watch(groupBy, (v) => {
   try {
-    localStorage.setItem(GROUP_BY_KEY, v)
+    localStorage.setItem(GROUP_BY_KEY, groupQueryValue())
   } catch {}
 
   // Ensure selected sort key is valid for the new grouping; reset to sensible defaults if needed
@@ -1378,6 +1512,12 @@ watch(groupBy, (v) => {
 
 // (grouping sync handled earlier in file)
 
+// The collections a book is listed under in the Authors and Series groups; none means no card
+function getGroupKeys(book: Audiobook): string[] {
+  if (groupBy.value === 'authors') return book.authors?.[0] ? [book.authors[0]] : []
+  return getBookSeriesNames(book)
+}
+
 const groupedCollections = computed(() => {
   if (groupBy.value === 'books') return []
 
@@ -1388,38 +1528,13 @@ const groupedCollections = computed(() => {
   >()
 
   books.forEach((book) => {
-    const keys =
-      groupBy.value === 'authors'
-        ? book.authors?.[0]
-          ? [book.authors[0]]
-          : []
-        : getBookSeriesNames(book)
-    for (const key of keys) {
+    for (const key of getGroupKeys(book)) {
       if (!key) continue
       if (!groups.has(key)) {
         if (groupBy.value === 'authors') {
-          // Prefer override (fetched author image) first, then author ASIN, then book cover
-          let cover: string | undefined = undefined
-          try {
-            // Use override if we've already fetched author image for this name
-            // `authorCoverOverrides` is a reactive map populated asynchronously below
-            // (declared further down in this file via `reactive`).
-            // Access via (global) variable — will be undefined initially.
-            // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-            // @ts-ignore
-            if (authorCoverOverrides && authorCoverOverrides[key]) {
-              // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-              // @ts-ignore
-              cover = authorCoverOverrides[key]
-            }
-          } catch {}
-
-          if (!cover) {
-            try {
-              const asin = (book as unknown as { authorAsins?: string[] })?.authorAsins?.[0]
-              if (asin) cover = buildApiPath(`/images/${encodeURIComponent(asin)}`)
-            } catch {}
-          }
+          // Legacy ASIN lists have no names and may predate an author edit or
+          // rescan. Use only a portrait resolved for this author's name.
+          const cover = authorCoverOverrides[key]
 
           groups.set(key, { name: key, count: 0, coverUrl: cover })
         } else {
@@ -1429,12 +1544,6 @@ const groupedCollections = computed(() => {
       const group = groups.get(key)!
       group.count++
       const bookCover = getBookImageUrl(book)
-      if (groupBy.value === 'authors') {
-        try {
-          const authorAsin = (book as unknown as { authorAsins?: string[] })?.authorAsins?.[0]
-          if (authorAsin) group.coverUrl = buildApiPath(`/images/${encodeURIComponent(authorAsin)}`)
-        } catch {}
-      }
       if (groupBy.value === 'series' && group.coverUrls && group.coverUrls.length < 8) {
         if (bookCover && !group.coverUrls.includes(bookCover)) {
           group.coverUrls.push(bookCover)
@@ -1477,12 +1586,6 @@ const authorHasSpecificCoverMap = computed<Record<string, boolean>>(() => {
   const map: Record<string, boolean> = {}
   for (const [name, cover] of Object.entries(authorCoverOverrides)) {
     if (name && cover) map[name] = true
-  }
-  for (const book of filteredAndSortedAudiobooks.value) {
-    const name = book.authors?.[0]
-    if (!name) continue
-    const authorAsin = (book as unknown as { authorAsins?: string[] })?.authorAsins?.[0]
-    if (authorAsin) map[name] = true
   }
   return map
 })
@@ -1552,6 +1655,7 @@ const sortOptions = computed(() => {
       { value: 'narrator-first', label: 'Narrator First Name' },
       { value: 'publisher', label: 'Publisher' },
       { value: 'year', label: 'Release Year' },
+      { value: 'added', label: 'Date Added' },
       { value: 'monitored', label: 'Monitored' },
       { value: 'status', label: 'Status' },
     ]
@@ -1581,7 +1685,7 @@ const sortKeyProxy = computed<string>({
       sortOrder.value = sortOrder.value === 'asc' ? 'desc' : 'asc'
     } else {
       sortKey.value = val
-      sortOrder.value = 'asc'
+      sortOrder.value = val === 'added' ? 'desc' : 'asc'
     }
   },
 })
@@ -1617,12 +1721,10 @@ function clearFilters() {
 }
 const loading = computed(() => libraryStore.loading)
 const error = computed(() => libraryStore.error)
+// While loading or on the error screen the cached books are not on screen, so no toolbar action
+// may select or change them
+const libraryReady = computed(() => !loading.value && !error.value)
 const selectedCount = computed(() => libraryStore.selectedIds.size)
-// Selection in the order this view shows it, so bulk per-book numbering starts from what the
-// user sees rather than from Set insertion order.
-const orderedSelectedIds = computed(() =>
-  audiobooks.value.filter((book) => libraryStore.isSelected(book.id)).map((book) => book.id),
-)
 const hasRootFolderConfigured = computed(() => {
   return (
     rootFoldersStore.folders.length > 0 ||
@@ -1691,12 +1793,16 @@ watch(
   (g) => {
     try {
       const mode = normalizeGroupBy(g) ?? 'books'
+      const broken = g === BROKEN_GROUP
       // If the route changed the group, use setGroupBy so we run the same DOM/update/observer logic
-      if (mode !== groupBy.value) {
+      if (mode !== groupBy.value || broken !== brokenOnly.value) {
         // fire-and-forget async to avoid blocking the router navigation
-        void setGroupBy(mode)
-      } else if (g !== mode) {
-        void router.replace({ path: '/audiobooks', query: { ...(route.query || {}), group: mode } })
+        void setGroupBy(mode, { brokenOnly: broken })
+      } else if (g !== groupQueryValue()) {
+        void router.replace({
+          path: '/audiobooks',
+          query: { ...(route.query || {}), group: groupQueryValue() },
+        })
       }
     } catch {}
   },
@@ -1805,8 +1911,21 @@ const deleteFolderOnDisk = ref(false)
 const deleteCapabilities = ref<AudiobookDeleteCapabilities | null>(null)
 const qualityProfiles = ref<QualityProfile[]>([])
 const showBulkEditModal = ref(false)
+// The books Bulk Edit acts on, taken when it opens, as Organize and Repair take theirs
+const bulkEditIds = ref<Set<number>>(new Set())
+// The books being edited in the order this view shows them, so bulk per-book numbering starts
+// from what the user sees rather than from Set insertion order.
+const orderedBulkEditIds = computed(() =>
+  audiobooks.value.filter((book) => bulkEditIds.value.has(book.id)).map((book) => book.id),
+)
 const showOrganizeModal = ref(false)
 const organizeAudiobookIds = ref<number[]>([])
+// Organize opened by Repair, as its last step
+const isOrganizeFromRepair = ref(false)
+const showRepairModal = ref(false)
+const repairAudiobookIds = ref<number[]>([])
+// Repair shown again by Back from its step 3 (Organize): as it was left
+const isRepairResumed = ref(false)
 const showEditModal = ref(false)
 const editAudiobook = ref<Audiobook | null>(null)
 const lastClickedIndex = ref<number | null>(null)
@@ -2017,9 +2136,11 @@ function resetVirtualScroller() {
   }
 }
 
-async function setGroupBy(mode: GroupByMode) {
-  const changed = mode !== groupBy.value
+async function setGroupBy(mode: GroupByMode, options: { brokenOnly?: boolean } = {}) {
+  const broken = mode === 'books' && !!options.brokenOnly
+  const changed = mode !== groupBy.value || broken !== brokenOnly.value
   groupBy.value = mode
+  brokenOnly.value = broken
   showGroupMenu.value = false
   if (changed) {
     resetVirtualScroller()
@@ -2041,7 +2162,10 @@ async function setGroupBy(mode: GroupByMode) {
   }
   try {
     // update route query so sidebar subnav and URL stay in sync
-    router.replace({ path: '/audiobooks', query: { ...(route.query || {}), group: mode } })
+    router.replace({
+      path: '/audiobooks',
+      query: { ...(route.query || {}), group: groupQueryValue() },
+    })
   } catch (err) {
     logger.debug('Failed to update route query for group:', err)
   }
@@ -2227,7 +2351,7 @@ function unavailableDeleteCapabilities(): AudiobookDeleteCapabilities {
     canRemoveFromLibrary: true,
     canDeleteTrackedFiles: false,
     canDeleteFolder: false,
-    reason: 'Physical-delete safety could not be checked.',
+    reason: 'Filesystem delete capability could not be checked.',
     fallbackAction: 'RemoveFromLibraryOnly',
   }
 }
@@ -2241,6 +2365,8 @@ function cancelDelete() {
 
 async function executeDelete() {
   if (deleting.value || !deleteTarget.value) return
+  // A refresh may have started or failed while the confirmation was open
+  if (!libraryReady.value) return cancelDelete()
 
   deleting.value = true
   try {
@@ -2249,10 +2375,6 @@ async function executeDelete() {
     await libraryStore.removeFromLibrary(deleteTarget.value.id, {
       deleteFiles: shouldDeleteFiles,
       deleteFolder: shouldDeleteFolder,
-      retryAfterBlockedMutation: shouldDeleteFiles
-        ? (error) =>
-            preparePhysicalDeleteRetry(error, deleteTarget.value!.id, deleteTarget.value?.basePath)
-        : undefined,
     })
   } catch (err) {
     errorTracking.captureException(err as Error, {
@@ -2269,26 +2391,45 @@ async function executeDelete() {
   }
 }
 
+// The selected books shown: what Edit, Organize, Repair and Delete Selected act on and count.
+// The selection is pruned to the books shown once the library has loaded, but until then (or if
+// the store is changed directly) it can hold books not shown, which no bulk action reaches.
+const selectedShownIds = computed(() =>
+  Array.from(libraryStore.selectedIds).filter((id) => shownBookIds.value.has(id)),
+)
+// The bulk action buttons show this count and are hidden when it is zero
+const selectedShownCount = computed(() => selectedShownIds.value.length)
+
 async function confirmBulkDelete() {
-  const count = libraryStore.selectedIds.size
+  // Captured before the confirmation is awaited
+  const counted = [...selectedShownIds.value]
+  const count = counted.length
   if (count === 0) return
-  const message = `Are you sure you want to delete ${count} audiobook${count !== 1 ? 's' : ''}? This action cannot be undone.`
+  const hidden = libraryStore.selectedIds.size - count
+  let message = `Are you sure you want to delete ${count} audiobook${count !== 1 ? 's' : ''}? This action cannot be undone.`
+  if (hidden > 0) {
+    message += ` ${hidden} other selected audiobook${hidden !== 1 ? 's are' : ' is'} not shown and will not be deleted.`
+  }
   const ok = await showConfirm(message, 'Confirm Deletion', {
     danger: true,
     confirmText: 'Delete',
     cancelText: 'Cancel',
   })
-  if (!ok) return
+  // A refresh may have started or failed while the confirmation was open
+  if (!ok || !libraryReady.value) return
 
+  // Of the books counted, those still selected and shown at confirm time: never more than counted
+  const stillShown = new Set(selectedShownIds.value)
+  const idsToDelete = counted.filter((id) => stillShown.has(id))
+  if (idsToDelete.length === 0) return
   deleting.value = true
   try {
-    const idsToDelete = Array.from(libraryStore.selectedIds)
     await libraryStore.bulkRemoveFromLibrary(idsToDelete)
   } catch (err) {
     errorTracking.captureException(err as Error, {
       component: 'AudiobooksView',
       operation: 'confirmBulkDelete',
-      metadata: { count: libraryStore.selectedIds.size },
+      metadata: { count: idsToDelete.length },
     })
   } finally {
     deleting.value = false
@@ -2313,6 +2454,7 @@ watch(deleteFilesOnDisk, (checked) => {
 })
 
 function showBulkEdit() {
+  bulkEditIds.value = new Set(selectedShownIds.value)
   showBulkEditModal.value = true
 }
 
@@ -2321,7 +2463,8 @@ function closeBulkEdit() {
 }
 
 function showOrganize() {
-  organizeAudiobookIds.value = Array.from(libraryStore.selectedIds)
+  organizeAudiobookIds.value = [...selectedShownIds.value]
+  isOrganizeFromRepair.value = false
   showOrganizeModal.value = true
 }
 
@@ -2335,6 +2478,34 @@ function organizeAfterBulkEdit(ids: number[]) {
 
 function closeOrganize() {
   showOrganizeModal.value = false
+}
+
+function showRepair() {
+  repairAudiobookIds.value = [...selectedShownIds.value]
+  isRepairResumed.value = false
+  showRepairModal.value = true
+}
+
+async function handleRepairDone() {
+  showRepairModal.value = false
+  await libraryStore.fetchLibrary()
+}
+
+async function organizeRepaired(audiobookIds: number[]) {
+  showRepairModal.value = false
+  organizeAudiobookIds.value = audiobookIds
+  isOrganizeFromRepair.value = true
+  showOrganizeModal.value = true
+  // Organize reads its previews from the server: the library behind is refreshed meanwhile, so
+  // no moment passes without a dialog
+  await libraryStore.fetchLibrary()
+}
+
+// Back from Organize to Repair's step 2, as it was left
+function backToRepair() {
+  showOrganizeModal.value = false
+  isRepairResumed.value = true
+  showRepairModal.value = true
 }
 
 async function handleOrganizeDone() {
@@ -2375,6 +2546,37 @@ async function handleEditSaved() {
       editAudiobook.value = updated
     }
   }
+}
+
+// The books shown (after search, filters and group). In the Authors and Series groups a book
+// with no author or series has no card and is not shown.
+const shownBookIds = computed(
+  () =>
+    new Set(
+      audiobooks.value
+        .filter((book) => groupBy.value === 'books' || getGroupKeys(book).length > 0)
+        .map((book) => book.id),
+    ),
+)
+
+// A book that stops being shown is deselected, and stays deselected when it is shown again. Not
+// before the library has loaded: an unloaded library or a failed first fetch shows no books.
+watch(
+  [shownBookIds, () => libraryStore.hasLoaded],
+  ([shown, hasLoaded]) => {
+    if (!hasLoaded) return
+    for (const id of Array.from(libraryStore.selectedIds)) {
+      if (!shown.has(id)) libraryStore.selectedIds.delete(id)
+    }
+  },
+  { immediate: true },
+)
+
+// Select All takes only the books shown, so Edit, Organize, Repair and Delete Selected can't
+// reach the books the search, filters and group hide
+function selectAllBooks() {
+  libraryStore.clearSelection()
+  for (const id of shownBookIds.value) libraryStore.toggleSelection(id)
 }
 
 function applyCheckboxSelection(audiobook: Audiobook, shiftKey: boolean) {
@@ -2548,6 +2750,17 @@ defineExpose({
   background-color: #1976d2;
 }
 
+/* Orange, like the problems Repair fixes; dark text stays readable on it */
+.toolbar-btn.repair-btn {
+  background-color: var(--warning-500);
+  border-color: var(--warning-600);
+  color: #1a1a1a;
+}
+
+.toolbar-btn.repair-btn:hover {
+  background-color: var(--warning-600);
+}
+
 .toolbar-btn.delete-btn {
   background-color: #e74c3c;
   border-color: #c0392b;
@@ -2556,6 +2769,11 @@ defineExpose({
 
 .toolbar-btn.delete-btn:hover {
   background-color: #c0392b;
+}
+
+.toolbar-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 /* Accessibility: strong focus ring for keyboard users */
@@ -3060,19 +3278,19 @@ defineExpose({
 }
 
 .legend-dot.status-downloading {
-  background-color: #3498db;
+  background-color: var(--status-progress);
 }
 
 .legend-dot.status-no-file {
-  background-color: #e74c3c;
+  background-color: var(--status-error);
 }
 
 .legend-dot.status-quality-mismatch {
-  background-color: #f39c12;
+  background-color: var(--status-warning);
 }
 
 .legend-dot.status-quality-match {
-  background-color: #2ecc71;
+  background-color: var(--status-success);
 }
 
 @media (max-width: 768px) {
@@ -3158,48 +3376,48 @@ defineExpose({
 }
 
 .audiobook-item.status-no-file .audiobook-poster-container {
-  border-bottom: 3px solid #e74c3c;
+  border-bottom: 3px solid var(--status-error);
 }
 
 .audiobook-item.status-downloading .audiobook-poster-container {
-  border-bottom: 3px solid #3498db;
+  border-bottom: 3px solid var(--status-progress);
   animation: pulse 2s ease-in-out infinite;
 }
 
 @keyframes pulse {
   0%,
   100% {
-    border-bottom-color: #3498db;
+    border-bottom-color: var(--status-progress);
   }
   50% {
-    border-bottom-color: #5dade2;
+    border-bottom-color: var(--status-progress-light);
   }
 }
 
 .audiobook-item.status-quality-mismatch .audiobook-poster-container {
-  border-bottom: 3px solid #f39c12;
+  border-bottom: 3px solid var(--status-warning);
 }
 
 .audiobook-item.status-quality-match .audiobook-poster-container {
-  border-bottom: 3px solid #2ecc71;
+  border-bottom: 3px solid var(--status-success);
 }
 
 /* List view status borders */
 .audiobook-list-item.status-no-file .list-thumb {
-  border-bottom: 3px solid #e74c3c;
+  border-bottom: 3px solid var(--status-error);
 }
 
 .audiobook-list-item.status-downloading .list-thumb {
-  border-bottom: 3px solid #3498db;
+  border-bottom: 3px solid var(--status-progress);
   animation: pulse 2s ease-in-out infinite;
 }
 
 .audiobook-list-item.status-quality-mismatch .list-thumb {
-  border-bottom: 3px solid #f39c12;
+  border-bottom: 3px solid var(--status-warning);
 }
 
 .audiobook-list-item.status-quality-match .list-thumb {
-  border-bottom: 3px solid #2ecc71;
+  border-bottom: 3px solid var(--status-success);
 }
 
 .selection-checkbox {
@@ -3487,6 +3705,29 @@ defineExpose({
 .audiobook-poster-container:hover .status-overlay {
   padding: 80px 8px 8px;
   opacity: 1;
+}
+
+/* Why a book is broken, as orange tags (the warning color, like the problems Repair fixes) */
+.broken-reasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin-top: 0.25rem;
+}
+
+.grid-broken-reasons {
+  padding: 0.35rem 0.25rem 0;
+}
+
+.broken-reason {
+  padding: 0.1rem 0.4rem;
+  border: 1px solid var(--warning-600);
+  border-radius: 4px;
+  background: rgba(255, 165, 0, 0.15);
+  color: var(--warning-500);
+  font-size: 0.7rem;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 /* When 'show-details' class is present, render overlay expanded */

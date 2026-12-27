@@ -18,7 +18,6 @@ public partial class ManualImportController
         bool hasMultipleFile,
         Guid compatibilityBatchId,
         ManualImportGuardContext guardContext,
-        bool allowMergeIntoExistingAudiobook,
         CancellationToken cancellationToken)
     {
         try
@@ -65,6 +64,39 @@ public partial class ManualImportController
                     item.FullPath);
             }
 
+            // An ambiguous container cannot be admitted on its extension, because the same
+            // extension carries audiobooks and films. Probe the content once, here, before any
+            // filesystem mutation is planned, so a film is refused with a reason the user can act
+            // on rather than failing late with a generic registration error. One probe per
+            // user-selected item is affordable; the library scanner, which walks every file,
+            // stays extension-only and never reaches this.
+            if (FileUtils.IsAmbiguousAudioContainer(item.FullPath)
+                && !FileUtils.IsAudioFile(item.FullPath))
+            {
+                var probedContent = await _metadataService.ExtractFileMetadataAsync(
+                    item.FullPath);
+                if (probedContent == null)
+                {
+                    return ManualImportResultDto.FailureResult(
+                        "Failed to extract metadata from file",
+                        item.FullPath);
+                }
+
+                if (!FileUtils.IsProbedAudioContent(probedContent))
+                {
+                    _logger.LogInformation(
+                        "Refused manual import of ambiguous container {Path}: audio stream {HasAudio}, video stream {HasVideo}",
+                        LogRedaction.SanitizeFilePath(item.FullPath),
+                        probedContent.HasAudioStream,
+                        probedContent.HasVideoStream);
+                    return ManualImportResultDto.FailureResult(
+                        probedContent.HasVideoStream
+                            ? "The file carries video, so it was not imported as an audiobook."
+                            : "The file carries no audio stream.",
+                        item.FullPath);
+                }
+            }
+
             if (action == FileAction.None)
             {
                 if (string.IsNullOrWhiteSpace(audiobook.BasePath))
@@ -84,18 +116,10 @@ public partial class ManualImportController
                         item.FullPath);
                 }
 
-                var inPlaceMergeRefusal = await EvaluateMergeGuardAsync(
-                    guardContext,
-                    audiobook,
-                    audiobook.BasePath,
-                    sourceSemantics,
-                    allowMergeIntoExistingAudiobook,
-                    item.FullPath,
-                    cancellationToken);
-                if (inPlaceMergeRefusal != null)
-                {
-                    return inPlaceMergeRefusal;
-                }
+                var inPlaceRefusal = await EvaluateMergeGuardAsync(
+                    guardContext, audiobook, metadata: null, item.FullPath,
+                    item.FullPath, sourceSemantics, cancellationToken);
+                if (inPlaceRefusal != null) return inPlaceRefusal;
 
                 var registered = await _audiobookScanService.RegisterExistingFileAsync(
                     audiobook.Id,
@@ -119,6 +143,14 @@ public partial class ManualImportController
                         DestinationPath = item.FullPath,
                         Audiobook = audiobook
                     };
+            }
+
+            if (string.IsNullOrWhiteSpace(audiobook.BasePath)
+                && (audiobook.Files is { Count: > 0 } || !string.IsNullOrWhiteSpace(audiobook.FilePath)))
+            {
+                return ManualImportResultDto.FailureResult(
+                    "The audiobook has existing file references but no library folder. Scan or repair its placement before importing additional files.",
+                    item.FullPath);
             }
 
             if (!TryResolveManagedDestinationBasePath(
@@ -190,30 +222,7 @@ public partial class ManualImportController
                 rootFolders,
                 settings,
                 destinationSemantics,
-                hasMultipleFile,
-                () => guardContext.GetOtherAudiobookManagedPathsAsync(
-                    _audiobookRepository,
-                    _audiobookFileRepository,
-                    audiobook.Id,
-                    cancellationToken));
-            if (pathPlan.IsRefused)
-            {
-                return ToPlanRefusalResult(pathPlan, audiobook, item.FullPath);
-            }
-
-            var mergeRefusal = await EvaluateMergeGuardAsync(
-                guardContext,
-                audiobook,
-                pathPlan.AudiobookBasePath,
-                destinationSemantics,
-                allowMergeIntoExistingAudiobook,
-                item.FullPath,
-                cancellationToken);
-            if (mergeRefusal != null)
-            {
-                return mergeRefusal;
-            }
-
+                hasMultipleFile);
             var destinationPath = pathPlan.DestinationPath;
             if (!_fileSystem.TryValidateMutationTarget(
                     destinationPath,
@@ -248,17 +257,10 @@ public partial class ManualImportController
                         destinationPath,
                         pathPlan.AudiobookBasePath,
                         cancellationToken);
-                if (!destinationReservation.ReusesExistingFile
-                    || sourceProof.HasDurablePhysicalObjectIdentity
-                    || ownership.Outcome
-                        != AudiobookFileOwnershipCheckOutcome.Available)
-                {
-                    break;
-                }
-
-                // Byte equality is not ownership. Exclude an unowned existing
-                // pathname and continue planning a new no-overwrite destination.
-                destinationTracker.Commit(destinationReservation);
+                // A byte-identical existing destination may be adopted when
+                // ownership is available. Content proof is the idempotency evidence;
+                // persisted kernel identity is intentionally irrelevant.
+                break;
             }
             var authoritativeBasePath = pathPlan.AudiobookBasePath;
             if (string.IsNullOrWhiteSpace(authoritativeBasePath))
@@ -267,15 +269,6 @@ public partial class ManualImportController
                     "The generated destination has no managed parent directory.",
                     item.FullPath);
             }
-
-            var monotonicBasePath = await ApplyBasePathMonotonicityAsync(
-                guardContext,
-                audiobook,
-                authoritativeBasePath,
-                destinationSemantics,
-                cancellationToken);
-            authoritativeBasePath = monotonicBasePath.BasePath;
-            var basePathWarningCode = monotonicBasePath.WarningCode;
 
             if (ownership.Outcome is not (
                     AudiobookFileOwnershipCheckOutcome.Available or
@@ -306,10 +299,16 @@ public partial class ManualImportController
                 };
             }
 
+            var refusal = await EvaluateMergeGuardAsync(
+                    guardContext, audiobook, metadata, item.FullPath,
+                    destinationPath, destinationSemantics, cancellationToken)
+                ?? await EvaluateSharedFolderGuardAsync(
+                    guardContext, audiobook, authoritativeBasePath, item.FullPath,
+                    rootFolders, destinationSemantics, cancellationToken);
+            if (refusal != null) return refusal;
+
             var publicationPlan = _filePublicationCapabilityResolver == null
-                ? sourceProof.HasDurablePhysicalObjectIdentity
-                    ? FilePublicationPlan.Durable(action)
-                    : FilePublicationPlan.Additive(action)
+                ? FilePublicationPlan.Durable(action)
                 : await _filePublicationCapabilityResolver.ResolveAsync(
                     action,
                     item.FullPath,
@@ -356,6 +355,9 @@ public partial class ManualImportController
                     ownership.ExistingFile?.PhysicalObjectIdentity,
                     sourceProof,
                     cancellationToken);
+            var metadataEnrichmentDeferred = preparation.RegistrationLease != null
+                && !preparation.RegistrationLease.SupportsMetadataWrite
+                && !string.IsNullOrWhiteSpace(audiobook.Asin);
             using (var registrationLease = preparation.RegistrationLease)
             {
                 if (registrationLease == null)
@@ -421,7 +423,7 @@ public partial class ManualImportController
                     };
                 }
 
-                if (registrationLease.HasDurablePhysicalObjectIdentity
+                if (registrationLease.SupportsMetadataWrite
                     && !string.IsNullOrWhiteSpace(audiobook.Asin))
                 {
                     try
@@ -463,11 +465,11 @@ public partial class ManualImportController
                 RequestedAction = action.ToString(),
                 EffectiveAction = publicationPlan.EffectiveAction.ToString(),
                 SourceDisposition = publicationPlan.SourceDisposition.ToString(),
-                WarningCode = publicationPlan.ReasonCode ?? basePathWarningCode,
-                Warning = publicationPlan.Message
-                    ?? (basePathWarningCode == null
-                        ? null
-                        : "The audiobook library folder was left as it was because the planned folder is unrelated to its existing files.")
+                WarningCode = publicationPlan.ReasonCode
+                    ?? (metadataEnrichmentDeferred ? "metadata_enrichment_deferred" : null),
+                Warning = metadataEnrichmentDeferred
+                    ? $"{publicationPlan.Message} ASIN tagging was deferred to preserve verified import recovery.".Trim()
+                    : publicationPlan.Message
             };
         }
         catch (Exception ex) when (ex is not OperationCanceledException

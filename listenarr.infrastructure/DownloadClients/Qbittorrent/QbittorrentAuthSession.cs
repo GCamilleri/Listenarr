@@ -24,7 +24,7 @@ namespace Listenarr.Infrastructure.DownloadClients.Qbittorrent
 
         public async Task<bool> LoginAsync(HttpClient httpClient, DownloadClientConfiguration client, CancellationToken cancellationToken = default)
         {
-            var baseUrl = DownloadClientUriBuilder.BuildAuthority(client);
+            var baseUrl = QBittorrentHelpers.BuildBaseUrl(client);
 
             using var loginData = new FormUrlEncodedContent(
             [
@@ -32,14 +32,14 @@ namespace Listenarr.Infrastructure.DownloadClients.Qbittorrent
                 new KeyValuePair<string, string>("password", client.Password ?? string.Empty)
             ]);
 
-            using var loginResponse = await httpClient.PostAsync($"{baseUrl}/api/v2/auth/login", loginData, cancellationToken);
+            using var loginResponse = await HttpDiagnosticContext.SendQbittorrentAsync(httpClient, HttpMethod.Post, $"{baseUrl}/api/v2/auth/login", DiagnosticHttpRoute.QbittorrentLogin, client, cancellationToken, loginData);
             if (!loginResponse.IsSuccessStatusCode)
             {
                 _ = await loginResponse.Content.ReadAsStringAsync(cancellationToken);
 
                 if (loginResponse.StatusCode == HttpStatusCode.Forbidden)
                 {
-                    using var testResp = await httpClient.GetAsync($"{baseUrl}/api/v2/app/version", cancellationToken);
+                    using var testResp = await HttpDiagnosticContext.SendQbittorrentAsync(httpClient, HttpMethod.Get, $"{baseUrl}/api/v2/app/version", DiagnosticHttpRoute.QbittorrentVersion, client, cancellationToken);
                     if (!testResp.IsSuccessStatusCode)
                     {
                         throw new QbittorrentException($"qBittorrent authentication enabled but credentials are incorrect for {client.Id}");

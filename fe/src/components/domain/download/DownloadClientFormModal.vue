@@ -65,6 +65,7 @@
               <select id="type" v-model="formData.type" required @change="onTypeChange">
                 <option value="qbittorrent">qBittorrent</option>
                 <option value="transmission">Transmission</option>
+                <option value="deluge">Deluge</option>
                 <option value="sabnzbd">SABnzbd</option>
                 <option value="nzbget">NZBGet</option>
               </select>
@@ -116,15 +117,26 @@
               </Checkbox>
             </div>
 
-            <div class="form-group" v-if="formData.type === 'transmission'">
+            <div class="form-group" v-if="showUrlBase">
               <label for="urlBase">URL Base</label>
               <input
                 id="urlBase"
                 v-model="formData.urlBase"
                 type="text"
-                placeholder="/transmission/rpc"
+                :placeholder="getUrlBasePlaceholder()"
               />
-              <small
+              <small v-if="formData.type === 'qbittorrent'"
+                >Path prefix for qBittorrent instances behind a reverse proxy (e.g.
+                <code>/qbittorrent</code>). Must match the prefix your reverse proxy strips before
+                forwarding to qBittorrent's own root-relative API - qBittorrent itself has no
+                built-in base path setting. Leave blank if qBittorrent is reachable directly at the
+                host/port above.</small
+              >
+              <small v-else-if="formData.type === 'deluge'"
+                >Optional reverse proxy prefix for Deluge Web. The JSON-RPC endpoint will be
+                <code>/json</code> under this path.</small
+              >
+              <small v-else
                 >RPC path for the Transmission endpoint. Default is <code>/transmission/rpc</code>.
                 Some seedbox providers use a custom path (e.g. <code>/rpc</code>).</small
               >
@@ -207,32 +219,45 @@
           </FormSection>
 
           <!-- Priority -->
-          <FormSection title="Priority" :icon="PhSortAscending">
+          <FormSection title="Priority" :icon="PhSortAscending" v-if="isUsenet">
             <div class="form-group">
-              <label for="recentPriority">Recent Priority</label>
+              <label for="recentPriority">Priority</label>
+              <!--
+                These values are the ones the planners actually accept. The list used to offer
+                Default, Last and First, which intersect with nothing the switch statements in
+                NzbgetRequestPlanner and SabnzbdAddRequestPlanner match, so every choice other
+                than Default fell through to normal.
+              -->
               <select id="recentPriority" v-model="formData.recentPriority">
                 <option value="default">Default</option>
-                <option value="last">Last</option>
-                <option value="first">First</option>
+                <option value="low">Low</option>
+                <option value="normal">Normal</option>
+                <option value="high">High</option>
+                <option value="force">Very High</option>
               </select>
               <small
-                >Priority to use when grabbing episodes that aired within the last 14 days</small
+                >Priority to give a download when it is sent to the client. Default leaves the
+                priority to SABnzbd's category; NZBGet is always sent Normal.</small
               >
-            </div>
-
-            <div class="form-group">
-              <label for="olderPriority">Older Priority</label>
-              <select id="olderPriority" v-model="formData.olderPriority">
-                <option value="default">Default</option>
-                <option value="last">Last</option>
-                <option value="first">First</option>
-              </select>
-              <small>Priority to use when grabbing episodes that aired over 14 days ago</small>
             </div>
           </FormSection>
 
           <!-- Client Specific Settings -->
           <FormSection title="Completed Download Handling" :icon="PhCheckSquare">
+            <div class="form-group" v-if="formData.type === 'deluge'">
+              <label for="postImportCategory">Post-import Category</label>
+              <input
+                id="postImportCategory"
+                v-model="formData.postImportCategory"
+                type="text"
+                placeholder="Leave blank to keep the current category"
+              />
+              <small
+                >Label to apply after a successful import. Requires Deluge's Label plugin; missing
+                labels are created automatically. Use lowercase letters, numbers, '.', '_' or
+                '-'.</small
+              >
+            </div>
             <div class="form-group">
               <label for="removeCompletedDownloads">Completed Download Action</label>
               <select id="removeCompletedDownloads" v-model="formData.removeCompletedDownloads">
@@ -247,18 +272,13 @@
                 delete the downloaded files from the download client after import.</small
               >
             </div>
+          </FormSection>
 
-            <div class="checkbox-group" v-if="isUsenet">
-              <Checkbox v-model="formData.removeCompleted">
-                <strong>Remove Completed (Legacy)</strong>
-                <small>Remove imported downloads from download client history</small>
-              </Checkbox>
-            </div>
-
-            <div class="checkbox-group" v-if="isUsenet">
-              <Checkbox v-model="formData.removeFailed">
-                <strong>Remove Failed (Legacy)</strong>
-                <small>Remove failed downloads from download client history</small>
+          <FormSection title="Advanced Settings" :icon="PhWrench" v-if="formData.type === 'deluge'">
+            <div class="checkbox-group">
+              <Checkbox v-model="formData.addPaused">
+                <strong>Add paused</strong>
+                <small>Add new torrents paused so you can start them manually in Deluge.</small>
               </Checkbox>
             </div>
           </FormSection>
@@ -305,9 +325,8 @@
                 <option value="nosubfolder">Don't Create Subfolder</option>
               </select>
               <small
-                >Whether to use qBittorrent's configured content layout. Use qBittorrent's 4.3.2
-                layout if the original layout from the torrent cannot be used (Default = Original
-                layout)</small
+                >Whether to use the original layout from the torrent, always create a subfolder, or
+                leave it to qBittorrent's own configured content layout (Default)</small
               >
             </div>
           </FormSection>
@@ -355,6 +374,7 @@
 </template>
 
 <script setup lang="ts">
+import { getApiDisplayMessage } from '@/services/apiErrors'
 import { ref, computed, watch } from 'vue'
 import PasswordInput from '@/components/form/PasswordInput.vue'
 import { Modal, ModalHeader, ModalBody, ModalFooter } from '@/components/feedback'
@@ -404,7 +424,7 @@ const testing = ref(false)
 
 const defaultFormData = {
   name: '',
-  type: 'qbittorrent' as 'qbittorrent' | 'transmission' | 'sabnzbd' | 'nzbget',
+  type: 'qbittorrent' as 'qbittorrent' | 'transmission' | 'deluge' | 'sabnzbd' | 'nzbget',
   host: '',
   port: 8080,
   username: '',
@@ -414,11 +434,10 @@ const defaultFormData = {
   useSSL: false,
   isEnabled: true,
   category: '',
+  postImportCategory: '',
+  addPaused: false,
   tags: '',
   recentPriority: 'default',
-  olderPriority: 'default',
-  removeCompleted: false,
-  removeFailed: false,
   removeCompletedDownloads: 'none',
   initialState: 'default',
   sequentialOrder: false,
@@ -436,8 +455,8 @@ const remotePathMappings = ref<RemotePathMapping[]>([])
 const loadRemotePathMappings = async () => {
   try {
     remotePathMappings.value = await getRemotePathMappings()
-  } catch (e) {
-    logger.debug('Failed to load remote path mappings', e)
+  } catch {
+    logger.debug('Failed to load remote path mappings')
     remotePathMappings.value = []
   }
 }
@@ -451,6 +470,20 @@ const normalizeHost = (value: string): string => {
   const firstSlash = withoutTrailingSlashes.indexOf('/')
 
   return firstSlash >= 0 ? withoutTrailingSlashes.slice(0, firstSlash) : withoutTrailingSlashes
+}
+
+const PRIORITY_OPTIONS = ['default', 'low', 'normal', 'high', 'force'] as const
+
+// Stored rows still carry the values the old list offered. `last` and `first` are not in the new
+// list and are not in either planner's switch, so before this change both were sent as Normal by
+// SABnzbd and NZBGet alike. Reading them back as `normal` keeps the wire behaviour identical and
+// stops the select rendering with nothing chosen, which is what a value outside its own option
+// list does. Anything else unrecognised falls back the same way `default` always did.
+const normalizeRecentPriority = (stored: unknown): string => {
+  const value = typeof stored === 'string' ? stored.trim().toLowerCase() : ''
+  if (!value) return 'default'
+  if (value === 'last' || value === 'first') return 'normal'
+  return (PRIORITY_OPTIONS as readonly string[]).includes(value) ? value : 'default'
 }
 
 const isUsenet = computed(() => {
@@ -469,6 +502,7 @@ const getHostPlaceholder = () => {
   const placeholders: Record<string, string> = {
     qbittorrent: 'qbittorrent.tld.com',
     transmission: 'transmission.tld.com',
+    deluge: 'deluge.tld.com',
     sabnzbd: 'sabnzbd.tld.com',
     nzbget: 'nzbget.tld.com',
   }
@@ -479,6 +513,7 @@ const getPortPlaceholder = () => {
   const ports: Record<string, number> = {
     qbittorrent: 8080,
     transmission: 9091,
+    deluge: 8112,
     sabnzbd: 8080,
     nzbget: 6789,
   }
@@ -489,6 +524,7 @@ const getPortHelpText = () => {
   const hints: Record<string, string> = {
     transmission:
       'RPC port (default: 9091). This is not the web UI port if you changed it separately.',
+    deluge: 'Deluge Web UI port (default: 8112). The adapter uses Deluge Web JSON-RPC at /json.',
     qbittorrent: 'Web UI port (default: 8080). Found in qBittorrent → Options → Web UI.',
     sabnzbd: 'Web interface port (default: 8080). Found in SABnzbd → Config → General.',
     nzbget: 'Web interface port (default: 6789). Found in NZBGet → Settings → Connection.',
@@ -496,9 +532,21 @@ const getPortHelpText = () => {
   return hints[formData.value.type] || 'Port the download client is listening on.'
 }
 
+const showUrlBase = computed(() => {
+  return ['transmission', 'qbittorrent', 'deluge'].includes(formData.value.type)
+})
+
+const getUrlBasePlaceholder = () => {
+  if (formData.value.type === 'deluge') return '/deluge'
+  return formData.value.type === 'qbittorrent' ? '/qbittorrent' : '/transmission/rpc'
+}
+
 const getCategoryHelp = () => {
   if (isUsenet.value) {
     return 'Adding a category specific to Listenarr avoids conflicts with unrelated non-Listenarr downloads. Using a category is optional, but strongly recommended.'
+  }
+  if (formData.value.type === 'deluge') {
+    return 'Adding a category specific to Listenarr avoids conflicts with unrelated downloads. Deluge category support requires the Label plugin to be enabled.'
   }
   return 'Adding a category specific to Listenarr avoids conflicts with unrelated downloads.'
 }
@@ -508,6 +556,7 @@ const onTypeChange = () => {
   const defaultPorts: Record<string, number> = {
     qbittorrent: 8080,
     transmission: 9091,
+    deluge: 8112,
     sabnzbd: 8080,
     nzbget: 6789,
   }
@@ -518,6 +567,8 @@ const onTypeChange = () => {
     formData.value.password = ''
   } else {
     formData.value.apiKey = ''
+    if (formData.value.type === 'deluge' && !formData.value.category)
+      formData.value.category = 'listenarr'
   }
 }
 
@@ -539,11 +590,10 @@ watch(
         useSSL: newClient.useSSL,
         isEnabled: newClient.isEnabled,
         category: (settings?.category as string) || '',
+        postImportCategory: settings?.postImportCategory || '',
+        addPaused: settings?.addPaused === true,
         tags: (settings?.tags as string) || '',
-        recentPriority: (settings?.recentPriority as string) || 'default',
-        olderPriority: (settings?.olderPriority as string) || 'default',
-        removeCompleted: (settings?.removeCompleted as boolean) || false,
-        removeFailed: (settings?.removeFailed as boolean) || false,
+        recentPriority: normalizeRecentPriority(settings?.recentPriority),
         removeCompletedDownloads:
           newClient.removeCompletedDownloads ||
           (settings?.removeCompletedDownloads as string) ||
@@ -593,15 +643,16 @@ const testConnection = async () => {
         ...(formData.value.type === 'sabnzbd' && formData.value.apiKey
           ? { apiKey: formData.value.apiKey }
           : {}),
-        ...(formData.value.type === 'transmission' && formData.value.urlBase
-          ? { urlBase: formData.value.urlBase }
-          : {}),
+        ...(showUrlBase.value && formData.value.urlBase ? { urlBase: formData.value.urlBase } : {}),
         ...(formData.value.category && { category: formData.value.category }),
+        ...(formData.value.type === 'deluge' && {
+          addPaused: formData.value.addPaused,
+          ...(formData.value.postImportCategory.trim() && {
+            postImportCategory: formData.value.postImportCategory.trim(),
+          }),
+        }),
         ...(formData.value.tags && { tags: formData.value.tags }),
         recentPriority: formData.value.recentPriority,
-        olderPriority: formData.value.olderPriority,
-        removeCompleted: formData.value.removeCompleted,
-        removeFailed: formData.value.removeFailed,
         initialState: formData.value.initialState,
         sequentialOrder: formData.value.sequentialOrder,
         firstAndLastFirst: formData.value.firstAndLastFirst,
@@ -621,8 +672,8 @@ const testConnection = async () => {
     } else {
       toast.error('Connection failed', result.message || 'Failed to connect to download client')
     }
-  } catch (error) {
-    logger.error('Failed to test download client connection:', error)
+  } catch {
+    logger.error('Failed to test download client connection')
     toast.error('Test failed', 'An error occurred while testing the download client connection')
   } finally {
     testing.value = false
@@ -653,15 +704,16 @@ const handleSubmit = async () => {
         ...(formData.value.type === 'sabnzbd' && formData.value.apiKey
           ? { apiKey: formData.value.apiKey }
           : {}),
-        ...(formData.value.type === 'transmission' && formData.value.urlBase
-          ? { urlBase: formData.value.urlBase }
-          : {}),
+        ...(showUrlBase.value && formData.value.urlBase ? { urlBase: formData.value.urlBase } : {}),
         ...(formData.value.category && { category: formData.value.category }),
+        ...(formData.value.type === 'deluge' && {
+          addPaused: formData.value.addPaused,
+          ...(formData.value.postImportCategory.trim() && {
+            postImportCategory: formData.value.postImportCategory.trim(),
+          }),
+        }),
         ...(formData.value.tags && { tags: formData.value.tags }),
         recentPriority: formData.value.recentPriority,
-        olderPriority: formData.value.olderPriority,
-        removeCompleted: formData.value.removeCompleted,
-        removeFailed: formData.value.removeFailed,
         initialState: formData.value.initialState,
         sequentialOrder: formData.value.sequentialOrder,
         firstAndLastFirst: formData.value.firstAndLastFirst,
@@ -681,10 +733,10 @@ const handleSubmit = async () => {
     emit('saved')
     closeModal()
   } catch (error) {
-    logger.error('Failed to save download client:', error)
+    logger.error('Failed to save download client')
     toast.error(
       'Save failed',
-      `Failed to save download client: ${error instanceof Error ? error.message : 'Unknown error'}`,
+      `Failed to save download client: ${getApiDisplayMessage(error, 'Unknown error')}`,
     )
   } finally {
     saving.value = false

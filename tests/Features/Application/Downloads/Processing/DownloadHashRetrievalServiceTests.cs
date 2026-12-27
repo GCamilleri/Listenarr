@@ -17,6 +17,7 @@
  */
 
 using Microsoft.EntityFrameworkCore;
+using Listenarr.Tests.Common;
 
 namespace Listenarr.Tests.Features.Application.Downloads.Processing
 {
@@ -44,14 +45,12 @@ namespace Listenarr.Tests.Features.Application.Downloads.Processing
             // Mock a single adapter for qBittorrent
             _mockAdapter = new Mock<IDownloadClientAdapter>();
             _mockAdapter.Setup(a => a.Protocol).Returns(DownloadProtocol.Torrent);
+            _mockAdapter.Setup(a => a.ClientType).Returns("qbittorrent");
 
             _service = new DownloadHashRetrievalService(
                 _mockLogger.Object,
                 _historyRepository,
-                _mockAdapter.Object,
-                _mockAdapter.Object,
-                _mockAdapter.Object,
-                _mockAdapter.Object);
+                [_mockAdapter.Object]);
         }
 
         [Fact]
@@ -145,8 +144,10 @@ namespace Listenarr.Tests.Features.Application.Downloads.Processing
             Assert.Null(result);
         }
 
-        [Fact]
-        public async Task TryRetrieveHashAsync_ReturnsHash_WhenMatchFound()
+        [Theory]
+        [InlineData("ABC123DEF456")]
+        [InlineData("https://tracker.example/announce?passkey=synthetic-qbit-tracker-secret")]
+        public async Task TryRetrieveHashAsync_ReturnsHashWithoutLoggingIt_WhenMatchFound(string expectedHash)
         {
             // Arrange
             var query = new DownloadClientItemQuery
@@ -169,7 +170,6 @@ namespace Listenarr.Tests.Features.Application.Downloads.Processing
                 Port = 8080
             };
 
-            var expectedHash = "ABC123DEF456";
             var mockItems = new List<DownloadClientItem>
             {
                 new DownloadClientItem
@@ -185,11 +185,14 @@ namespace Listenarr.Tests.Features.Application.Downloads.Processing
                 .ReturnsAsync(mockItems);
 
             // Act
-            var result = await _service.TryRetrieveHashAsync(query, client);
+            var logs = new CredentialLogRecorder<DownloadHashRetrievalService>();
+            var service = new DownloadHashRetrievalService(logs, _historyRepository, [_mockAdapter.Object]);
+            var result = await service.TryRetrieveHashAsync(query, client);
 
             // Assert
             Assert.NotNull(result);
             Assert.Equal(expectedHash, result);
+            logs.AssertNoCredentials(expectedHash, "synthetic-qbit-tracker-secret");
 
             // Verify history was recorded
             var history = await _historyRepository.GetByDownloadIdAsync(expectedHash);

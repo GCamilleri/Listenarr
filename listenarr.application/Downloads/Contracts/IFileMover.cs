@@ -40,6 +40,15 @@ namespace Listenarr.Application.Downloads.Contracts
             && RegistrationLease != null;
     }
 
+    public enum UncommittedPublicationRollbackOutcome
+    {
+        RolledBack,
+        AlreadyTerminal,
+        OwnershipCommitted,
+        Pending,
+        NeedsAttention
+    }
+
     /// <summary>
     /// Handles file manipulation within a destination hierarchy that has already
     /// been established by the caller. Implementations must not create missing
@@ -58,24 +67,6 @@ namespace Listenarr.Application.Downloads.Contracts
             string source,
             string destination,
             string expectedSourcePhysicalObjectIdentity,
-            Guid operationId,
-            int audiobookId,
-            int audiobookFileId);
-
-        /// <summary>
-        /// Whether an owned move between these paths must use
-        /// <see cref="MoveFileByVerifiedCopyAsync"/>, because the storage (FUSE, such as an
-        /// unRAID user share) has neither a no-replace rename nor stable file identities.
-        /// </summary>
-        bool RequiresVerifiedCopyMove(string source, string destination);
-
-        /// <summary>
-        /// Moves a file by copying it to a destination that must not exist, verifying the copy
-        /// and then deleting the source. Returns false when the move was not attempted.
-        /// </summary>
-        Task<bool> MoveFileByVerifiedCopyAsync(
-            string source,
-            string destination,
             Guid operationId,
             int audiobookId,
             int audiobookFileId);
@@ -176,5 +167,12 @@ namespace Listenarr.Application.Downloads.Contracts
             string destination,
             IAudiobookFileRegistrationLease registrationLease,
             Guid operationId);
+
+        /// <summary>
+        /// Compensates an anonymous, verified registration publication by removing
+        /// only its pinned target generation while retaining the exact source.
+        /// </summary>
+        Task<UncommittedPublicationRollbackOutcome>
+            RollbackUncommittedRegistrationAsync(Guid operationId);
     }
 }

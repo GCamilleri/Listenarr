@@ -20,11 +20,35 @@ namespace Listenarr.Application.Audiobooks.Contracts
 {
     public interface IImageCacheService
     {
-        Task<string?> DownloadAndCacheImageAsync(string imageUrl, string identifier);
-        Task<string?> MoveToLibraryStorageAsync(string identifier, string? imageUrl = null);
-        Task<string?> MoveToAuthorLibraryStorageAsync(string identifier, string? imageUrl = null, bool forceRefresh = false);
-        Task<string?> MoveToSeriesLibraryStorageAsync(string identifier, string? imageUrl = null, bool forceRefresh = false);
+        Task<string?> DownloadAndCacheImageAsync(string imageUrl, string identifier, bool honorMissingMarker = true);
+        Task<string?> MoveToLibraryStorageAsync(string identifier, string? imageUrl = null, bool honorMissingMarker = true);
+        Task<string?> MoveToAuthorLibraryStorageAsync(string identifier, string? imageUrl = null, bool forceRefresh = false, bool honorMissingMarker = true);
+        Task<string?> MoveToSeriesLibraryStorageAsync(string identifier, string? imageUrl = null, bool forceRefresh = false, bool honorMissingMarker = true);
         Task<string?> GetCachedImagePathAsync(string identifier);
+        /// <summary>
+        /// Returns a version token for a cached image path or public cache URL.
+        /// The token changes when the cached file is rewritten, so callers can
+        /// append <c>?v=</c> and bypass stale browser cache entries.
+        /// </summary>
+        string? GetCachedImageVersion(string? cachedImagePath);
+        /// <summary>
+        /// Returns true when a recent missing image is recorded on disk. Provider lookup misses
+        /// are scoped to a region; a null region addresses download-level markers.
+        /// </summary>
+        Task<bool> IsKnownMissingAsync(string identifier, string? region = null);
+        /// <summary>
+        /// Records that no image could be found for the identifier so repeated requests skip
+        /// provider lookups until the marker expires.
+        /// </summary>
+        Task MarkMissingAsync(string identifier, string? region = null);
+        /// <summary>
+        /// Removes all download and regional lookup markers after an image is cached or deleted.
+        /// </summary>
+        Task ClearMissingAsync(string identifier);
         Task ClearTempCacheAsync();
+        /// <summary>
+        /// Removes expired missing-image markers from the negative cache folder.
+        /// </summary>
+        Task ClearExpiredMissingMarkersAsync();
     }
 }

@@ -33,8 +33,7 @@ public partial class AudiobookRepository
             targetCaseSensitivityMode,
             targetPhysicalObjectIdentities: null,
             targetPhysicalIdentityObservedAtUtc: null,
-            basePathIsUserPinned,
-            ct);
+            ct, basePathIsUserPinned: basePathIsUserPinned);
 
     public Task<bool> RewriteMovedPathReferencesAsync(
         int audiobookId,
@@ -57,9 +56,24 @@ public partial class AudiobookRepository
             targetCaseSensitivityMode,
             targetPhysicalObjectIdentities,
             targetPhysicalIdentityObservedAtUtc,
-            basePathIsUserPinned: null,
             ct);
     }
+
+    public Task<bool> RewriteRelocatedPathReferencesAsync(
+        int audiobookId,
+        string sourcePath,
+        string targetPath,
+        MovePlacementCoordinates placement,
+        FileSystemPathSemantics sourceSemantics,
+        FileSystemPathSemantics targetSemantics,
+        IReadOnlyDictionary<string, string> targetPhysicalObjectIdentities,
+        DateTime targetPhysicalIdentityObservedAtUtc,
+        CancellationToken ct = default,
+        FileSystemCaseSensitivityMode targetCaseSensitivityMode = FileSystemCaseSensitivityMode.Auto) =>
+        RewritePathReferencesCoreAsync(
+            audiobookId, sourcePath, targetPath, sourceSemantics, targetSemantics,
+            targetCaseSensitivityMode, targetPhysicalObjectIdentities,
+            targetPhysicalIdentityObservedAtUtc, ct, placement);
 
     private async Task<bool> RewritePathReferencesCoreAsync(
         int audiobookId,
@@ -70,8 +84,9 @@ public partial class AudiobookRepository
         FileSystemCaseSensitivityMode targetCaseSensitivityMode,
         IReadOnlyDictionary<string, string>? targetPhysicalObjectIdentities,
         DateTime? targetPhysicalIdentityObservedAtUtc,
-        bool? basePathIsUserPinned,
-        CancellationToken ct)
+        CancellationToken ct,
+        MovePlacementCoordinates? placement = null,
+        bool? basePathIsUserPinned = null)
     {
         try
         {
@@ -91,7 +106,8 @@ public partial class AudiobookRepository
                 targetSemantics,
                 targetCaseSensitivityMode,
                 targetPhysicalObjectIdentities,
-                targetPhysicalIdentityObservedAtUtc);
+                targetPhysicalIdentityObservedAtUtc,
+                placement);
             if (basePathIsUserPinned.HasValue)
             {
                 audiobook.BasePathIsUserPinned = basePathIsUserPinned.Value;

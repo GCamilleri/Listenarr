@@ -20,7 +20,7 @@ using Listenarr.Tests.Common;
 using Listenarr.Tests.Builders;
 using System.Runtime.InteropServices;
 using System.IO.Compression;
-using Listenarr.Tests.Mocks;
+using Listenarr.Tests.Mocks.Metadata;
 using Microsoft.EntityFrameworkCore;
 
 namespace Listenarr.Tests.Features.Application.Downloads.Import
@@ -35,6 +35,140 @@ namespace Listenarr.Tests.Features.Application.Downloads.Import
             _services.AddSingleton<IMetadataService>(metadataServiceMock);
             Init();
             await AddAuthorizedRootAsync(FileService.GetTempPath());
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task Import_PreservesBookBasePathAcrossRetries(bool custom)
+        {
+            var root = FileService.GetTempDirectory("placement-download-root");
+            var observed = Path.Join(root, custom ? "Favorites" : "Author", "Book");
+            Directory.CreateDirectory(observed);
+            var source = FileService.GetTempDirectory("placement-download-source");
+            await _applicationSettingsRepository.SaveAsync(new ApplicationSettingsBuilder()
+                .WithCopyFileOnCompleted().WithoutMetadataProcessing()
+                .WithOutputPath(root).WithFolderNamingPattern("{Author}/{Title}")
+                .WithFileNamingPattern("{Title}")
+                .WithMultiFileNamingPattern("{Title}-{DiskNumber:00}").Build());
+            var book = new Audiobook { Title = "Book", Subtitle = "Subtitle", Authors = ["Author"], BasePath = observed };
+            book = await _audiobookRepository.AddAsync(book);
+            var files = new List<string>();
+            for (var i = 1; i <= 2; i++) files.Add(await FileService.GetFileAsync(source, $"part{i}.mp3", $"audio-{i}"));
+            var importer = _provider.GetRequiredService<IDownloadImportService>();
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                var results = await importer.ImportDownloadFilesAsync(book, files);
+                Assert.True(results.Count(result => result.Success) == 2, System.Text.Json.JsonSerializer.Serialize(new { attempt, results }));
+                foreach (var i in new[] { 1, 2 })
+                    Assert.Contains(results, result => result.FinalPath == Path.Join(observed, $"Book-{i:00}.mp3"));
+            }
+            Assert.Equal(2, (await _audiobookFileRepository.GetByAudiobookIdAsync(book.Id)).Count);
+            var current = await _audiobookRepository.GetByIdAsync(book.Id);
+            Assert.Equal(observed, current!.BasePath);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task Import_ReportedEmptyEditionPattern_PreservesTitleAndPlacement(bool multiple)
+        {
+            var root = FileService.GetTempDirectory("reported-edition-library");
+            var source = FileService.GetTempDirectory("reported-edition-source");
+            var destination = Path.Join(root, "Arthur C. Clarke", "2001 - A Space Odyssey");
+            Directory.CreateDirectory(destination);
+            await _applicationSettingsRepository.SaveAsync(new ApplicationSettingsBuilder()
+                .WithCopyFileOnCompleted().WithoutMetadataProcessing().WithOutputPath(root)
+                .WithFolderNamingPattern("{Author}/{Title}")
+                .WithFileNamingPattern("{Author} - {Title} {Edition} ({Narrator}) [{Quality}]")
+                .WithMultiFileNamingPattern("Disc {DiskNumber:00}/{Author} - {Title} {Edition} - Part {ChapterNumber:00}")
+                .Build());
+            var book = await _audiobookRepository.AddAsync(new Audiobook
+            {
+                Title = "2001: A Space Odyssey",
+                Authors = ["Arthur C. Clarke"],
+                Narrators = ["Dick Hill"],
+                BasePath = destination
+            });
+            var sources = new List<string>();
+            var expected = new List<string>();
+            for (var part = 1; part <= (multiple ? 2 : 1); part++)
+            {
+                sources.Add(await FileService.GetFileAsync(source, $"Part {part:00}.m4b", $"audio-{part}"));
+                expected.Add(multiple
+                    ? Path.Join(destination, $"Disc {part:00}", $"Arthur C. Clarke - 2001 - A Space Odyssey - Part {part:00}.m4b")
+                    : Path.Join(destination, "Arthur C. Clarke - 2001 - A Space Odyssey (Dick Hill).m4b"));
+            }
+            var importer = _provider.GetRequiredService<IDownloadImportService>();
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                var results = await importer.ImportDownloadFilesAsync(book, sources);
+                Assert.Equal(expected.Count, results.Count);
+                Assert.All(results, result => Assert.True(result.Success, result.Message));
+                Assert.Equal(expected.Order(), results.Select(result => result.FinalPath).Order());
+            }
+            var files = await _audiobookFileRepository.GetByAudiobookIdAsync(book.Id);
+            Assert.Equal(expected.Order(), files.Select(file => file.Path).Order());
+            for (var part = 0; part < expected.Count; part++)
+                Assert.Equal(await File.ReadAllBytesAsync(sources[part]), await File.ReadAllBytesAsync(expected[part]));
+            Assert.Equal(destination, (await _audiobookRepository.GetByIdAsync(book.Id))!.BasePath);
+        }
+
+        [Theory]
+        [InlineData(1)]
+        [InlineData(2)]
+        public async Task Import_ClientOwnedMove_RetainsAudioAndCompanionsAcrossRecovery(int audioCount)
+        {
+            await _applicationSettingsRepository.SaveAsync(new ApplicationSettingsBuilder()
+                .WithMoveFileOnCompleted().WithoutMetadataProcessing().Build());
+            var sourceDirectory = FileService.GetTempDirectory("client-owned-source");
+            var book = await _audiobookRepository.AddAsync(new AudiobookBuilder()
+                .WithBasePath(FileService.GetTempDirectory("client-owned-library")).Build());
+            var sources = new List<string>();
+            for (var index = 0; index < audioCount; index++)
+                sources.Add(await FileService.GetFileAsync(sourceDirectory, $"Part {index + 1}.mp3", $"audio-{index}"));
+            sources.Add(await FileService.GetFileAsync(sourceDirectory, "cover.jpg", "cover"));
+            var originalBytes = sources.ToDictionary(path => path, File.ReadAllBytes);
+            var importer = _provider.GetRequiredService<IDownloadImportService>();
+            var options = new DownloadImportOptions(CompatibilityBatchId: Guid.NewGuid(), ForceCopyAndRetainSource: true);
+
+            var results = await importer.ImportDownloadFilesAsync(book, sources, options: options);
+
+            Assert.Equal(sources.Count, results.Count);
+            Assert.All(results, result =>
+            {
+                Assert.True(result.Success, result.Message);
+                Assert.Equal(FileAction.Move, result.RequestedAction);
+                Assert.Equal(FileAction.Copy, result.EffectiveAction);
+                Assert.Equal(ImportSourceDisposition.Retained, result.SourceDisposition);
+                Assert.Equal("download_client_source_retained", result.WarningCode);
+                Assert.Equal(originalBytes[result.SourcePath!], File.ReadAllBytes(result.FinalPath!));
+            });
+            Assert.Equal(audioCount, (await _audiobookFileRepository.GetByAudiobookIdAsync(book.Id)).Count);
+            await importer.ImportDownloadFilesAsync(book, sources, options: options);
+            Assert.Equal(audioCount, (await _audiobookFileRepository.GetByAudiobookIdAsync(book.Id)).Count);
+            foreach (var source in sources) Assert.Equal(originalBytes[source], File.ReadAllBytes(source));
+        }
+
+        [Fact]
+        public async Task Import_ClientOwnedArchive_RetainsOriginalPayload()
+        {
+            var inner = FileService.GetTempDirectory("client-archive-content");
+            await FileService.GetFileAsync(inner, "audio.mp3", "audio");
+            var archive = Path.Join(FileService.GetTempDirectory("client-archive-source"), "release.zip");
+            ZipFile.CreateFromDirectory(inner, archive);
+            var original = await File.ReadAllBytesAsync(archive);
+            var book = await _audiobookRepository.AddAsync(new AudiobookBuilder()
+                .WithBasePath(FileService.GetTempDirectory("client-archive-library")).Build());
+            await _applicationSettingsRepository.SaveAsync(new ApplicationSettingsBuilder()
+                .WithMoveFileOnCompleted().WithExtractArchive().WithoutMetadataProcessing().Build());
+
+            var results = await _provider.GetRequiredService<IDownloadImportService>().ImportDownloadFilesAsync(
+                book, [archive], options: new DownloadImportOptions(ForceCopyAndRetainSource: true));
+
+            Assert.All(results, result => Assert.True(result.Success, result.Message));
+            Assert.Single(await _audiobookFileRepository.GetByAudiobookIdAsync(book.Id));
+            Assert.Equal(original, await File.ReadAllBytesAsync(archive));
         }
 
         public static TheoryData<string> PathSuffixes
@@ -307,6 +441,47 @@ namespace Listenarr.Tests.Features.Application.Downloads.Import
 
             Assert.Equal("move_recovery_required", exception.Code);
             Assert.True(File.Exists(sourceFile));
+        }
+
+        [Fact]
+        public async Task ImportDownloadFilesAsync_AutoChildCaseConflictsWithRoot_RejectsBeforePublication()
+        {
+            var rootPath = FileService.GetTempDirectory("download-auto-root");
+            var bookPath = Path.Join(rootPath, "Book");
+            Directory.CreateDirectory(bookPath);
+            var root = await AddAuthorizedRootAsync(rootPath);
+            root.CaseSensitivityMode = FileSystemCaseSensitivityMode.Auto;
+            await _rootFolderRepository.UpdateAsync(root);
+            var source = await FileService.GetTempFileAsync("case-conflict.mp3");
+            var sourceBytes = await File.ReadAllBytesAsync(source);
+            var book = await _audiobookRepository.AddAsync(new AudiobookBuilder()
+                .WithBasePath(bookPath).Build());
+            await _applicationSettingsRepository.SaveAsync(new ApplicationSettingsBuilder()
+                .WithCopyFileOnCompleted().WithoutMetadataProcessing().Build());
+            var rootSemantics = FileSystemPathSemantics.CurrentHostDefault;
+            var childSemantics = new FileSystemPathSemantics(rootSemantics.Syntax,
+                rootSemantics.CaseSensitivity == FileSystemCaseSensitivity.Sensitive
+                    ? FileSystemCaseSensitivity.Insensitive : FileSystemCaseSensitivity.Sensitive);
+            var resolver = new Mock<IFileSystemSemanticsResolver>(MockBehavior.Strict);
+            resolver.Setup(service => service.ResolveAsync(FileService.GetTempPath(),
+                    rootSemantics.CaseSensitivity == FileSystemCaseSensitivity.Sensitive
+                        ? FileSystemCaseSensitivityMode.Sensitive : FileSystemCaseSensitivityMode.Insensitive,
+                    It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new FileSystemSemanticsResolution(rootSemantics, PathIdentityState.Valid, FileService.GetTempPath()));
+            resolver.Setup(service => service.ResolveAsync(rootPath,
+                    FileSystemCaseSensitivityMode.Auto, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new FileSystemSemanticsResolution(rootSemantics, PathIdentityState.Valid, rootPath));
+            resolver.Setup(service => service.ResolveAsync(bookPath,
+                    FileSystemCaseSensitivityMode.Auto, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new FileSystemSemanticsResolution(childSemantics, PathIdentityState.Valid, bookPath));
+            var importer = ActivatorUtilities.CreateInstance<DownloadImportService>(_provider, resolver.Object);
+
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                importer.ImportDownloadFilesAsync(book, [source]));
+
+            Assert.Contains("case rules differ", error.Message);
+            Assert.Equal(sourceBytes, await File.ReadAllBytesAsync(source));
+            Assert.Empty(Directory.GetFiles(bookPath));
         }
 
         [Fact]
@@ -660,14 +835,16 @@ namespace Listenarr.Tests.Features.Application.Downloads.Import
                 [source]));
 
             Assert.False(first.Success);
-            Assert.True(second.Success);
+            Assert.True(second.Success, second.Message);
             Assert.Contains(
                 "Recovered a previously committed move import",
                 second.Message,
                 StringComparison.OrdinalIgnoreCase);
             Assert.True(second.WasRegisteredToAudiobook);
-            Assert.Equal(2, cleanupAttempts);
-            Assert.False(File.Exists(source));
+            Assert.Equal(ImportSourceDisposition.Retained, second.SourceDisposition);
+            Assert.Equal(1, cleanupAttempts);
+            Assert.True(File.Exists(source));
+            Assert.Equal("audio", await File.ReadAllTextAsync(source));
             Assert.Equal("audio", await File.ReadAllTextAsync(destination));
             Assert.Empty(Directory.GetFiles(basePath, "audio (1).mp3"));
             var registeredFiles = await _audiobookFileRepository
@@ -680,7 +857,9 @@ namespace Listenarr.Tests.Features.Application.Downloads.Import
             var journal = await db.FileMutationJournals
                 .AsNoTracking()
                 .SingleAsync();
-            Assert.Equal(FileMutationJournalState.Completed, journal.State);
+            Assert.Equal(
+                FileMutationJournalState.CompletedSourceRetained,
+                journal.State);
         }
 
         [Fact]
@@ -1450,6 +1629,394 @@ namespace Listenarr.Tests.Features.Application.Downloads.Import
                 CompatibilitySourceDisposition.DeferredToDownloadClient,
                 journal.SourceDisposition);
             Assert.Equal(CompatibilityCleanupOwner.DownloadClient, journal.CleanupOwner);
+            var manifest = CompatibilityBatchManifest.Create([source]);
+            Assert.Equal(manifest.ExpectedMemberCount, journal.ExpectedBatchMemberCount);
+            Assert.Equal(
+                manifest.SourceManifestSha256,
+                journal.ExpectedBatchSourceManifestSha256);
+            publicationResolver.VerifyAll();
+        }
+
+        [Fact]
+        public async Task ImportDownloadFilesAsync_VerifiedCleanup_RetryWithStableBatchIdRemainsDeferred()
+        {
+            RootFolder? authorizedRoot = null;
+            var publicationResolver = new Mock<IFilePublicationCapabilityResolver>(
+                MockBehavior.Strict);
+            publicationResolver.Setup(resolver => resolver.ResolveAsync(
+                    FileAction.Move,
+                    It.IsAny<string>(),
+                    It.IsAny<string>(),
+                    It.IsAny<FilePublicationSourceProof>(),
+                    It.IsAny<CancellationToken>(),
+                    It.IsAny<Guid?>(),
+                    CompatibilityCleanupOwner.DownloadClient))
+                .Returns<FileAction, string, string, FilePublicationSourceProof, CancellationToken, Guid?, CompatibilityCleanupOwner>((
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                    batchId,
+                    cleanupOwner) =>
+                {
+                    Assert.True(batchId.HasValue);
+                    var root = Assert.IsType<RootFolder>(authorizedRoot);
+                    return Task.FromResult(FilePublicationPlan.VerifiedCleanup(
+                        batchId.Value,
+                        cleanupOwner,
+                        sourceRootFolderId: null,
+                        sourcePolicyRevision: null,
+                        root.Id,
+                        root.WeakStoragePolicyRevision,
+                        sourceStorageContractRevision: null,
+                        root.StorageContractRevision));
+                });
+            Init(builder => builder
+                .WithSingleton<IFilePublicationCapabilityResolver>(
+                    publicationResolver.Object)
+                .WithScoped<ICompatibilitySourceCleanupCoordinator,
+                    CompatibilitySourceCleanupCoordinator>());
+
+            var outputDirectory = FileService.GetTempDirectory(
+                "download-import-verified-retry-dst");
+            authorizedRoot = await AddAuthorizedRootAsync(outputDirectory);
+            authorizedRoot.WeakStorageSourceCleanupPolicy =
+                WeakStorageSourceCleanupPolicy.DeleteSourceAfterVerifiedCopy;
+            authorizedRoot.WeakStoragePolicyRevision = 8;
+            authorizedRoot.StorageContractRevision = 13;
+            await _rootFolderRepository.UpdateAsync(authorizedRoot);
+
+            var sourceDirectory = FileService.GetTempDirectory(
+                "download-import-verified-retry-src");
+            var source = await FileService.GetFileAsync(
+                sourceDirectory,
+                "retry.mp3",
+                "audio");
+            var audiobook = await _audiobookRepository.AddAsync(
+                new AudiobookBuilder()
+                    .WithTitle("Verified Retry")
+                    .WithBasePath(outputDirectory)
+                    .Build());
+            await _applicationSettingsRepository.SaveAsync(
+                new ApplicationSettingsBuilder()
+                    .WithOutputPath(outputDirectory)
+                    .WithMoveFileOnCompleted()
+                    .WithoutMetadataProcessing()
+                    .WithFolderNamingPattern("")
+                    .WithFileNamingPattern("{Title}")
+                    .WithMultiFileNamingPattern("{Title}")
+                    .Build());
+            var batchId = Guid.NewGuid();
+            var options = new DownloadImportOptions(
+                CompatibilityBatchId: batchId);
+            var service = _provider.GetRequiredService<IDownloadImportService>();
+
+            var first = Assert.Single(await service.ImportDownloadFilesAsync(
+                audiobook,
+                [source],
+                options: options));
+            var second = Assert.Single(await service.ImportDownloadFilesAsync(
+                audiobook,
+                [source],
+                options: options));
+
+            Assert.True(first.Success, first.Message);
+            Assert.True(second.Success, second.Message);
+            Assert.Equal(ImportSourceDisposition.Retired, first.SourceDisposition);
+            Assert.Equal(ImportSourceDisposition.Retired, second.SourceDisposition);
+            Assert.Equal(
+                "source_cleanup_deferred_to_download_client",
+                first.WarningCode);
+            Assert.Equal(
+                "source_cleanup_deferred_to_download_client",
+                second.WarningCode);
+            Assert.True(File.Exists(source));
+
+            var factory = _provider.GetRequiredService<
+                IDbContextFactory<ListenArrDbContext>>();
+            await using var db = await factory.CreateDbContextAsync();
+            var journal = await db.CompatibilityFilePublicationJournals
+                .SingleAsync();
+            Assert.Equal(batchId, journal.BatchId);
+            Assert.Equal(
+                CompatibilityFilePublicationState.Completed,
+                journal.State);
+            Assert.Equal(
+                CompatibilitySourceDisposition.DeferredToDownloadClient,
+                journal.SourceDisposition);
+            publicationResolver.VerifyAll();
+        }
+
+        [Fact]
+        public async Task ImportDownloadFilesAsync_VerifiedCleanup_MultiFileAndCompanionPersistSameManifest()
+        {
+            RootFolder? authorizedRoot = null;
+            var publicationResolver = new Mock<IFilePublicationCapabilityResolver>(
+                MockBehavior.Strict);
+            publicationResolver.Setup(resolver => resolver.ResolveAsync(
+                    FileAction.Move,
+                    It.IsAny<string>(),
+                    It.IsAny<string>(),
+                    It.IsAny<FilePublicationSourceProof>(),
+                    It.IsAny<CancellationToken>(),
+                    It.IsAny<Guid?>(),
+                    CompatibilityCleanupOwner.DownloadClient))
+                .Returns<FileAction, string, string, FilePublicationSourceProof, CancellationToken, Guid?, CompatibilityCleanupOwner>((
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                    batchId,
+                    cleanupOwner) =>
+                {
+                    Assert.True(batchId.HasValue);
+                    var root = Assert.IsType<RootFolder>(authorizedRoot);
+                    return Task.FromResult(FilePublicationPlan.VerifiedCleanup(
+                        batchId.Value,
+                        cleanupOwner,
+                        sourceRootFolderId: null,
+                        sourcePolicyRevision: null,
+                        root.Id,
+                        root.WeakStoragePolicyRevision,
+                        sourceStorageContractRevision: null,
+                        root.StorageContractRevision));
+                });
+            Init(builder => builder
+                .WithSingleton<IFilePublicationCapabilityResolver>(
+                    publicationResolver.Object)
+                .WithScoped<ICompatibilitySourceCleanupCoordinator,
+                    CompatibilitySourceCleanupCoordinator>());
+
+            var outputDirectory = FileService.GetTempDirectory(
+                "download-import-verified-manifest-dst");
+            authorizedRoot = await AddAuthorizedRootAsync(outputDirectory);
+            authorizedRoot.WeakStorageSourceCleanupPolicy =
+                WeakStorageSourceCleanupPolicy.DeleteSourceAfterVerifiedCopy;
+            authorizedRoot.WeakStoragePolicyRevision = 4;
+            authorizedRoot.StorageContractRevision = 6;
+            await _rootFolderRepository.UpdateAsync(authorizedRoot);
+
+            var sourceDirectory = FileService.GetTempDirectory(
+                "download-import-verified-manifest-src");
+            var part1 = await FileService.GetFileAsync(
+                sourceDirectory,
+                "Part 1.mp3",
+                "one");
+            var part2 = await FileService.GetFileAsync(
+                sourceDirectory,
+                "Part 2.mp3",
+                "two");
+            var companion = await FileService.GetFileAsync(
+                sourceDirectory,
+                "cover.jpg",
+                "cover");
+            var audiobook = await _audiobookRepository.AddAsync(
+                new AudiobookBuilder()
+                    .WithTitle("Manifested Book")
+                    .WithBasePath(outputDirectory)
+                    .Build());
+            await _applicationSettingsRepository.SaveAsync(
+                new ApplicationSettingsBuilder()
+                    .WithOutputPath(outputDirectory)
+                    .WithMoveFileOnCompleted()
+                    .WithoutMetadataProcessing()
+                    .WithFolderNamingPattern("")
+                    .WithFileNamingPattern("{Title}")
+                    .WithMultiFileNamingPattern("{Title}-{DiskNumber:00}")
+                    .Build());
+
+            var results = await _provider
+                .GetRequiredService<IDownloadImportService>()
+                .ImportDownloadFilesAsync(
+                    audiobook,
+                    [part1, part2, companion]);
+
+            Assert.Equal(3, results.Count);
+            Assert.All(results, result => Assert.True(result.Success, result.Message));
+            Assert.All(results, result =>
+                Assert.Equal(ImportSourceDisposition.Retired, result.SourceDisposition));
+            Assert.All(results, result =>
+                Assert.Equal(
+                    "source_cleanup_deferred_to_download_client",
+                    result.WarningCode));
+            Assert.True(File.Exists(part1));
+            Assert.True(File.Exists(part2));
+            Assert.True(File.Exists(companion));
+
+            var factory = _provider.GetRequiredService<
+                IDbContextFactory<ListenArrDbContext>>();
+            await using var db = await factory.CreateDbContextAsync();
+            var journals = await db.CompatibilityFilePublicationJournals
+                .OrderBy(journal => journal.SourcePath)
+                .ToListAsync();
+            Assert.Equal(3, journals.Count);
+            var batchId = Assert.Single(journals
+                .Select(journal => journal.BatchId)
+                .Distinct());
+            Assert.True(batchId.HasValue);
+            var manifest = CompatibilityBatchManifest.Create(
+                [part1, part2, companion]);
+            Assert.All(journals, journal =>
+            {
+                Assert.Equal(
+                    CompatibilityFilePublicationState.Completed,
+                    journal.State);
+                Assert.Equal(
+                    CompatibilitySourceDisposition.DeferredToDownloadClient,
+                    journal.SourceDisposition);
+                Assert.Equal(
+                    manifest.ExpectedMemberCount,
+                    journal.ExpectedBatchMemberCount);
+                Assert.Equal(
+                    manifest.SourceManifestSha256,
+                    journal.ExpectedBatchSourceManifestSha256);
+            });
+            publicationResolver.VerifyAll();
+        }
+
+        [Fact]
+        public async Task ImportDownloadFilesAsync_VerifiedCleanup_SkippedCandidateRetainsPublishedSource()
+        {
+            RootFolder? authorizedRoot = null;
+            var publicationResolver = new Mock<IFilePublicationCapabilityResolver>(
+                MockBehavior.Strict);
+            publicationResolver.Setup(resolver => resolver.ResolveAsync(
+                    FileAction.Move,
+                    It.IsAny<string>(),
+                    It.IsAny<string>(),
+                    It.IsAny<FilePublicationSourceProof>(),
+                    It.IsAny<CancellationToken>(),
+                    It.IsAny<Guid?>(),
+                    CompatibilityCleanupOwner.DownloadClient))
+                .Returns<FileAction, string, string, FilePublicationSourceProof, CancellationToken, Guid?, CompatibilityCleanupOwner>((
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                    batchId,
+                    cleanupOwner) =>
+                {
+                    Assert.True(batchId.HasValue);
+                    var root = Assert.IsType<RootFolder>(authorizedRoot);
+                    return Task.FromResult(FilePublicationPlan.VerifiedCleanup(
+                        batchId.Value,
+                        cleanupOwner,
+                        sourceRootFolderId: null,
+                        sourcePolicyRevision: null,
+                        root.Id,
+                        root.WeakStoragePolicyRevision,
+                        sourceStorageContractRevision: null,
+                        root.StorageContractRevision));
+                });
+            Init(builder => builder
+                .WithSingleton<IFilePublicationCapabilityResolver>(
+                    publicationResolver.Object)
+                .WithScoped<ICompatibilitySourceCleanupCoordinator,
+                    CompatibilitySourceCleanupCoordinator>());
+
+            var outputDirectory = FileService.GetTempDirectory(
+                "download-import-verified-skip-dst");
+            authorizedRoot = await AddAuthorizedRootAsync(outputDirectory);
+            authorizedRoot.WeakStorageSourceCleanupPolicy =
+                WeakStorageSourceCleanupPolicy.DeleteSourceAfterVerifiedCopy;
+            authorizedRoot.WeakStoragePolicyRevision = 5;
+            authorizedRoot.StorageContractRevision = 7;
+            await _rootFolderRepository.UpdateAsync(authorizedRoot);
+
+            var profile = await _qualityProfileRepository.AddAsync(
+                new QualityProfileBuilder().Build());
+            var audiobook = await _audiobookRepository.AddAsync(
+                new AudiobookBuilder()
+                    .WithTitle("Manifest Skip")
+                    .WithBasePath(outputDirectory)
+                    .WithQualityProfile(profile)
+                    .Build());
+            var existing = await FileService.GetFileAsync(
+                outputDirectory,
+                "existing.mp3",
+                "existing");
+            await _audiobookFileRepository.AddAsync(
+                new AudiobookFileBuilder()
+                    .WithAudiobook(audiobook)
+                    .WithPath(existing)
+                    .WithFormat("mp3")
+                    .WithBitrate(192000)
+                    .Build());
+
+            var sourceDirectory = FileService.GetTempDirectory(
+                "download-import-verified-skip-src");
+            var high = await FileService.GetFileAsync(
+                sourceDirectory,
+                "high-source.mp3",
+                "high");
+            var low = await FileService.GetFileAsync(
+                sourceDirectory,
+                "low-source.mp3",
+                "low");
+            metadataServiceMock.AddMetadata(
+                "high-source",
+                new AudioMetadata
+                {
+                    Title = "High Candidate",
+                    BitRate = 320000
+                });
+            metadataServiceMock.AddMetadata(
+                "low-source",
+                new AudioMetadata
+                {
+                    Title = "Low Candidate",
+                    BitRate = 128000
+                });
+            await _applicationSettingsRepository.SaveAsync(
+                new ApplicationSettingsBuilder()
+                    .WithOutputPath(outputDirectory)
+                    .WithMoveFileOnCompleted()
+                    .WithMetadataProcessing()
+                    .WithFolderNamingPattern("")
+                    .WithFileNamingPattern("{Title}")
+                    .WithMultiFileNamingPattern("{Title}-{DiskNumber:00}")
+                    .Build());
+
+            var results = await _provider
+                .GetRequiredService<IDownloadImportService>()
+                .ImportDownloadFilesAsync(audiobook, [high, low]);
+
+            Assert.Equal(2, results.Count);
+            var imported = Assert.Single(results, result =>
+                string.Equals(result.SourcePath, high, StringComparison.Ordinal));
+            Assert.True(imported.Success, imported.Message);
+            Assert.Equal(ImportSourceDisposition.Retained, imported.SourceDisposition);
+            Assert.Equal("source_retained", imported.WarningCode);
+            Assert.Contains(results, result =>
+                result.Success
+                && string.Equals(result.SourcePath, low, StringComparison.Ordinal)
+                && result.SourceDisposition == ImportSourceDisposition.Retained
+                && result.Message != null
+                && result.Message.Contains(
+                    "not better",
+                    StringComparison.OrdinalIgnoreCase));
+            Assert.True(File.Exists(high));
+            Assert.True(File.Exists(low));
+
+            var factory = _provider.GetRequiredService<
+                IDbContextFactory<ListenArrDbContext>>();
+            await using var db = await factory.CreateDbContextAsync();
+            var journal = await db.CompatibilityFilePublicationJournals
+                .SingleAsync();
+            var manifest = CompatibilityBatchManifest.Create([high, low]);
+            Assert.Equal(manifest.ExpectedMemberCount, journal.ExpectedBatchMemberCount);
+            Assert.Equal(
+                manifest.SourceManifestSha256,
+                journal.ExpectedBatchSourceManifestSha256);
+            Assert.Equal(
+                CompatibilityFilePublicationState.Completed,
+                journal.State);
+            Assert.Equal(
+                CompatibilitySourceDisposition.Retained,
+                journal.SourceDisposition);
             publicationResolver.VerifyAll();
         }
 

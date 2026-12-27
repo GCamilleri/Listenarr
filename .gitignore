@@ -25,6 +25,7 @@ bld/
 *.userosscache
 *.sln.docstates
 *.userprefs
+/tests/Listenarr.FakeProviders/Properties/launchSettings.json
 
 # Visual Studio Code
 .vscode/*
@@ -124,9 +125,10 @@ lerna-debug.log*
 # Testing
 coverage/
 *.coverage
+TestResults/
+coverage-input/
+coverage-report/
 .nyc_output/
-/cypress/videos/
-/cypress/screenshots/
 test-results/
 playwright-report/
 .playwright-cli/
@@ -169,6 +171,9 @@ playwright-report/
 .env.production.local
 
 # Sensitive configuration files
+.licenses/
+**/sixlabors.lic
+!/licenses/sixlabors.lic
 appsettings.Development.json
 appsettings.Local.json
 appsettings.Production.json
@@ -269,6 +274,11 @@ migrate-to-*.sh
 *.opus
 *.wma
 /listenarr.api/config/ffmpeg
+# Generated silence used as a tag round-trip fixture
+!/tests/Data/Audio/the-time-machine-silence.m4b
+# Pre-tagged silence copied into the browser E2E library
+!/tests/Fixtures/Audiobooks/*.m4b
+!/tests/Fixtures/Audiobooks/*.mp3
 
 # CI / publish outputs
 listenarr.api/publish/

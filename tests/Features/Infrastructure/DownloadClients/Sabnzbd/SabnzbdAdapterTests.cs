@@ -19,7 +19,7 @@ using System.Net;
 using Listenarr.Domain.Downloads.Exceptions;
 using Listenarr.Tests.Builders;
 using Listenarr.Tests.Common;
-using Listenarr.Tests.Mocks.Api;
+using Listenarr.Tests.Mocks.DownloadClients;
 
 
 namespace Listenarr.Tests.Features.Infrastructure.DownloadClients.Sabnzbd
@@ -209,17 +209,41 @@ namespace Listenarr.Tests.Features.Infrastructure.DownloadClients.Sabnzbd
         }
 
         [Fact]
-        public async Task GetQueueAsync_FullSnapshot_DoesNotThrow_WhenHistoryFails()
+        public async Task GetQueueAsync_FullSnapshot_Throws_WhenHistoryFails()
         {
             sabnzbdApiMock.HistoryStatusCode = HttpStatusCode.InternalServerError;
             sabnzbdApiMock.ResetRequestHistory();
             var adapter = MockUtils.CreateSabnzbdAdapter(_provider);
 
-            var items = await adapter.GetQueueAsync(_client);
+            await Assert.ThrowsAsync<DownloadClientAdapterPollingException>(
+                () => adapter.GetQueueAsync(_client));
 
-            Assert.NotEmpty(items);
             Assert.Contains(sabnzbdApiMock.RequestHistory,
                 request => request.RequestUri.Query.Contains("mode=history", StringComparison.Ordinal));
+        }
+
+        [Theory]
+        [InlineData("""{ "queue": { "slots": [ { "filename": "No id", "status": "Downloading" } ] } }""")]
+        [InlineData("""{ "queue": { "slots": [ { "nzo_id": "SABnzbd_nzo_bad", "status": 42 } ] } }""")]
+        public async Task GetQueueAsync_FullSnapshot_Throws_WhenQueueSlotCannotBeRead(string queueBody)
+        {
+            sabnzbdApiMock.QueueResponseOverride = queueBody;
+            var adapter = MockUtils.CreateSabnzbdAdapter(_provider);
+
+            await Assert.ThrowsAsync<DownloadClientAdapterPollingException>(
+                () => adapter.GetQueueAsync(_client));
+        }
+
+        [Theory]
+        [InlineData("""{ "history": { "slots": [ { "name": "No id", "status": "Completed" } ] } }""")]
+        [InlineData("""{ "history": { "slots": [ { "nzo_id": 42, "status": "Completed" } ] } }""")]
+        public async Task GetQueueAsync_FullSnapshot_Throws_WhenHistorySlotHasNoUsableId(string historyBody)
+        {
+            sabnzbdApiMock.HistoryResponseOverride = historyBody;
+            var adapter = MockUtils.CreateSabnzbdAdapter(_provider);
+
+            await Assert.ThrowsAsync<DownloadClientAdapterPollingException>(
+                () => adapter.GetQueueAsync(_client));
         }
 
         [Fact]
@@ -248,6 +272,37 @@ namespace Listenarr.Tests.Features.Infrastructure.DownloadClients.Sabnzbd
             var historyRequest = Assert.Single(sabnzbdApiMock.RequestHistory,
                 request => request.RequestUri.Query.Contains("mode=history", StringComparison.Ordinal));
             Assert.Contains("limit=30", historyRequest.RequestUri.Query, StringComparison.Ordinal);
+        }
+
+        [Theory]
+        [InlineData("SABnzbd_nzo_test")]
+        [InlineData("n")]
+        public async Task GetTrackedQueueAsync_LargeLookupKeepsAllHistoryRequestsFiltered(string idPrefix)
+        {
+            var ids = Enumerable.Range(0, 205).Select(index => $"{idPrefix}{index:D6}").ToList();
+            sabnzbdApiMock.QueueResponseOverride = """{"queue":{"noofslots":0,"slots":[]}}""";
+            sabnzbdApiMock.HistoryResponseOverride = """{"history":{"noofslots":0,"slots":[]}}""";
+            sabnzbdApiMock.ResetRequestHistory();
+            var adapter = MockUtils.CreateSabnzbdAdapter(_provider);
+
+            Assert.Empty(await adapter.GetTrackedQueueAsync(_client, ids));
+
+            var historyRequests = sabnzbdApiMock.RequestHistory
+                .Where(request => request.RequestUri.Query.Contains("mode=history", StringComparison.Ordinal))
+                .ToList();
+            Assert.True(historyRequests.Count > 1);
+            var requestedIds = new List<string>();
+            foreach (var request in historyRequests)
+            {
+                var filter = System.Web.HttpUtility.ParseQueryString(request.RequestUri.Query)["nzo_ids"]
+                    ?? throw new InvalidOperationException("Tracked history request did not include the ID filter.");
+                Assert.InRange(Uri.EscapeDataString(filter).Length, 1, 2048);
+                var batch = filter.Split(',');
+                Assert.InRange(batch.Length, 1, 100);
+                requestedIds.AddRange(batch);
+            }
+
+            Assert.Equal(ids.Order(), requestedIds.Order());
         }
 
         [Fact]
@@ -421,6 +476,154 @@ namespace Listenarr.Tests.Features.Infrastructure.DownloadClients.Sabnzbd
             Assert.NotNull(item);
             Assert.Equal(expected, item!.Status);
             Assert.Equal("/downloads/book", item.ContentPath);
+        }
+
+        [Fact]
+        public void QueueSlot_InDifferentCategory_ButTracked_IsReturned()
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(
+                """
+                {
+                  "nzo_id": "sab-tracked-1",
+                  "filename": "Book Folder",
+                  "status": "Downloading",
+                  "percentage": "40",
+                  "mb": "100",
+                  "mbleft": "60",
+                  "cat": "*"
+                }
+                """);
+
+            var item = SabnzbdResponseMapper.MapQueueSlotToQueueItem(
+                _client,
+                document.RootElement,
+                "audiobooks",
+                speed: 0,
+                monitoredIds: new HashSet<string> { "sab-tracked-1" });
+
+            Assert.NotNull(item);
+            Assert.Equal("sab-tracked-1", item!.Id);
+        }
+
+        [Fact]
+        public void QueueSlot_InDifferentCategory_NotTracked_IsFiltered()
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(
+                """
+                {
+                  "nzo_id": "sab-untracked-1",
+                  "filename": "Book Folder",
+                  "status": "Downloading",
+                  "percentage": "40",
+                  "mb": "100",
+                  "mbleft": "60",
+                  "cat": "*"
+                }
+                """);
+
+            var item = SabnzbdResponseMapper.MapQueueSlotToQueueItem(
+                _client,
+                document.RootElement,
+                "audiobooks",
+                speed: 0,
+                monitoredIds: new HashSet<string>());
+
+            Assert.Null(item);
+        }
+
+        [Fact]
+        public void HistorySlot_InDifferentCategory_ButTracked_IsReturned()
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(
+                """{"nzo_id":"sab-tracked-2","name":"Book","status":"Completed","category":"*","storage":"/downloads/book"}""");
+
+            var item = SabnzbdResponseMapper.MapHistorySlotToQueueItem(
+                _client,
+                document.RootElement,
+                "audiobooks",
+                new HashSet<string>(),
+                monitoredIds: new HashSet<string> { "sab-tracked-2" });
+
+            Assert.NotNull(item);
+            Assert.Equal("sab-tracked-2", item!.Id);
+        }
+
+        [Fact]
+        public void HistorySlot_InDifferentCategory_NotTracked_IsFiltered()
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(
+                """{"nzo_id":"sab-untracked-2","name":"Book","status":"Completed","category":"*","storage":"/downloads/book"}""");
+
+            var item = SabnzbdResponseMapper.MapHistorySlotToQueueItem(
+                _client,
+                document.RootElement,
+                "audiobooks",
+                new HashSet<string>(),
+                monitoredIds: new HashSet<string>());
+
+            Assert.Null(item);
+        }
+
+        [Fact]
+        public async Task TestConnectionAsync_CategoryMissingFromSabnzbd_ReturnsAdvisoryPass()
+        {
+            sabnzbdApiMock.Categories = ["*", "Default"];
+            var client = new DownloadClientConfigurationBuilder()
+                .WithHost("http://192.168.50.111/sab")
+                .WithPort(8080)
+                .WithoutSsl()
+                .WithApiKey("secret")
+                .WithType("sabnzbd")
+                .WithSettings("category", "audiobooks")
+                .Build();
+
+            var gateway = _provider.GetRequiredService<IDownloadClientGateway>();
+            var (success, message) = await gateway.TestConnectionAsync(client);
+
+            Assert.True(success);
+            Assert.Contains("does not exist", message, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("audiobooks", message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        [Fact]
+        public async Task TestConnectionAsync_CategoryProbeTimesOut_StillPasses()
+        {
+            sabnzbdApiMock.GetCatsTimesOut = true;
+            var client = new DownloadClientConfigurationBuilder()
+                .WithHost("http://192.168.50.111/sab")
+                .WithPort(8080)
+                .WithoutSsl()
+                .WithApiKey("secret")
+                .WithType("sabnzbd")
+                .WithSettings("category", "audiobooks")
+                .Build();
+
+            var gateway = _provider.GetRequiredService<IDownloadClientGateway>();
+            var (success, message) = await gateway.TestConnectionAsync(client);
+
+            Assert.True(success);
+            Assert.Equal("SABnzbd: connected", message);
+        }
+
+        [Fact]
+        public async Task TestConnectionAsync_CategoryPresentInSabnzbd_ReturnsCleanPass()
+        {
+            sabnzbdApiMock.Categories = ["*", "Default", "audiobooks"];
+            var client = new DownloadClientConfigurationBuilder()
+                .WithHost("http://192.168.50.111/sab")
+                .WithPort(8080)
+                .WithoutSsl()
+                .WithApiKey("secret")
+                .WithType("sabnzbd")
+                .WithSettings("category", "audiobooks")
+                .Build();
+
+            var gateway = _provider.GetRequiredService<IDownloadClientGateway>();
+            var (success, message) = await gateway.TestConnectionAsync(client);
+
+            Assert.True(success);
+            Assert.Contains("connected", message, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("does not exist", message, StringComparison.OrdinalIgnoreCase);
         }
     }
 }

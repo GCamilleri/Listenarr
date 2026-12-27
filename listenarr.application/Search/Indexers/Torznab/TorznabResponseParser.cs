@@ -41,9 +41,7 @@ namespace Listenarr.Application.Search.Indexers.Torznab
 
             try
             {
-                // Log first 500 chars of XML for debugging
-                var preview = xmlContent.Length > 500 ? xmlContent.Substring(0, 500) + "..." : xmlContent;
-                _logger.LogDebug("Parsing XML from {IndexerName}: {Preview}", indexer.Name, preview);
+                _logger.LogDebug("Parsing indexer XML response (length={Length})", xmlContent.Length);
 
                 // Parse XML with settings that are more lenient
                 var settings = new System.Xml.XmlReaderSettings
@@ -110,11 +108,11 @@ namespace Listenarr.Application.Search.Indexers.Torznab
                                     if (parsedSize > 0)
                                     {
                                         result.Size = parsedSize;
-                                        _logger.LogDebug("Parsed size for {Title}: {Size} bytes from indexer {Indexer}", result.Title, parsedSize, indexer.Name);
+                                        _logger.LogDebug("Parsed size: {Size} bytes from indexer {Indexer}", parsedSize, indexer.Name);
                                     }
                                     else
                                     {
-                                        _logger.LogWarning("Failed to parse size value '{Value}' for result '{Title}' from indexer {Indexer}", value, result.Title, indexer.Name);
+                                        _logger.LogWarning("Failed to parse size value for result from indexer {Indexer}", indexer.Name);
                                     }
                                     break;
                                 case "seeders":
@@ -226,7 +224,7 @@ namespace Listenarr.Application.Search.Indexers.Torznab
                                     if (!string.IsNullOrEmpty(av) && int.TryParse(av, out var g2))
                                     {
                                         result.Grabs = g2;
-                                        _logger.LogDebug("Set grabs from alternate attr '{Alt}' for {Title}: {Grabs}", alt, result.Title, g2);
+                                        _logger.LogDebug("Set grabs from alternate attr '{Alt}': {Grabs}", alt, g2);
                                         break;
                                     }
                                 }
@@ -244,7 +242,7 @@ namespace Listenarr.Application.Search.Indexers.Torznab
                                         try
                                         {
                                             var commentsPageUrl = new Uri(commentsUri.GetLeftPart(UriPartial.Path));
-                                            _logger.LogDebug("Fetching comments page to extract grabs for {Title}: {Url}", result.Title, commentsPageUrl);
+                                            _logger.LogDebug("Fetching comments page to extract grabs");
                                             using var resp = await _httpClient.GetAsync(commentsPageUrl);
                                             if (resp.IsSuccessStatusCode)
                                             {
@@ -260,13 +258,13 @@ namespace Listenarr.Application.Search.Indexers.Torznab
                                                 if (m.Success && int.TryParse(m.Groups[1].Value, out var scrapedComments))
                                                 {
                                                     result.Grabs = scrapedComments;
-                                                    _logger.LogDebug("Scraped comments count for {Title}: {Grabs}", result.Title, scrapedComments);
+                                                    _logger.LogDebug("Scraped comments count: {Grabs}", scrapedComments);
                                                 }
                                             }
                                         }
                                         catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
                                         {
-                                            _logger.LogDebug(ex, "Failed to scrape comments page for {Title}", result.Title);
+                                            _logger.LogDebug("Failed to scrape comments page ({ExceptionType})", ex.GetType().Name);
                                         }
                                     }
                                     else
@@ -275,7 +273,7 @@ namespace Listenarr.Application.Search.Indexers.Torznab
                                         if (int.TryParse(commentsVal, out var commVal))
                                         {
                                             result.Grabs = commVal;
-                                            _logger.LogDebug("Set grabs from <comments> element for {Title}: {Grabs}", result.Title, commVal);
+                                            _logger.LogDebug("Set grabs from <comments> element: {Grabs}", commVal);
                                         }
                                     }
                                 }
@@ -307,7 +305,7 @@ namespace Listenarr.Application.Search.Indexers.Torznab
                                 if (parsedLen > 0)
                                 {
                                     result.Size = parsedLen;
-                                    _logger.LogDebug("Set size from enclosure length for {Title}: {Size} bytes", result.Title, parsedLen);
+                                    _logger.LogDebug("Set size from enclosure length: {Size} bytes", parsedLen);
                                 }
                             }
                         }
@@ -382,7 +380,11 @@ namespace Listenarr.Application.Search.Indexers.Torznab
                             try
                             {
                                 var lang = SearchResultAttributeParser.ParseLanguageFromText(result.Title + " " + description);
-                                if (!string.IsNullOrEmpty(lang)) result.Language = lang;
+                                if (string.IsNullOrWhiteSpace(result.Language) && !string.IsNullOrEmpty(lang))
+                                {
+                                    result.Language = lang;
+                                    result.LanguageOrigin = IdentityEvidenceOrigin.ReleaseNameDerived;
+                                }
                             }
                             catch (Exception caughtEx_25) when (caughtEx_25 is not OperationCanceledException && caughtEx_25 is not OutOfMemoryException && caughtEx_25 is not StackOverflowException)
                             { /* Non-critical */
@@ -418,45 +420,36 @@ namespace Listenarr.Application.Search.Indexers.Torznab
                                 result.DownloadType = "Torrent";
                             }
 
+                            result.IdentityEvidence = new CandidateIdentityEvidence
+                            {
+                                ReleaseName = result.Title,
+                                Authors = result.Artist == "Unknown Author" ? [] : [new ContributorEvidence(result.Artist, IdentityEvidenceOrigin.ReleaseNameDerived)]
+                            };
                             results.Add(result);
                         }
                         else
                         {
-                            _logger.LogWarning("Skipping result '{Title}' - no download link found", result.Title);
+                            _logger.LogWarning("Skipping result - no download link found");
                         }
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
                     {
-                        _logger.LogError(ex, "Error parsing indexer result item");
+                        _logger.LogError("Error parsing indexer result item ({ExceptionType})", ex.GetType().Name);
                     }
                 }
             }
             catch (System.Xml.XmlException xmlEx)
             {
-                _logger.LogError(xmlEx, "XML parsing error from {IndexerName} at Line {Line}, Position {Position}: {Message}",
-                    indexer.Name, xmlEx.LineNumber, xmlEx.LinePosition, xmlEx.Message);
+                _logger.LogError("XML parsing error for indexer {Id} at line {Line}, position {Position}", indexer.Id, xmlEx.LineNumber, xmlEx.LinePosition);
 
-                // Log the problematic XML content around the error
-                if (!string.IsNullOrEmpty(xmlContent))
-                {
-                    var lines = xmlContent.Split('\n');
-                    if (xmlEx.LineNumber > 0 && xmlEx.LineNumber <= lines.Length)
-                    {
-                        var startLine = Math.Max(0, xmlEx.LineNumber - 3);
-                        var endLine = Math.Min(lines.Length - 1, xmlEx.LineNumber + 2);
-                        var context = string.Join("\n", lines[startLine..(endLine + 1)]);
-                        _logger.LogError("XML context around error:\n{Context}", context);
-                    }
-                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException && ex is not StackOverflowException)
             {
-                _logger.LogError(ex, "Error parsing Torznab XML response from {IndexerName}", indexer.Name);
+                _logger.LogError("Error parsing Torznab XML response from {IndexerName} ({ExceptionType})", indexer.Name, ex.GetType().Name);
             }
 
             return results;
         }
-
 
     }
 }

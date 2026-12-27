@@ -52,6 +52,7 @@ namespace Listenarr.Application.Audiobooks.Contracts
         string MetadataPath { get; }
         string PhysicalObjectIdentity { get; }
         bool HasDurablePhysicalObjectIdentity => true;
+        bool SupportsMetadataWrite => false;
         string? SourcePhysicalObjectIdentity { get; }
         Stream OpenMetadataReadStream() =>
             throw new NotSupportedException(
@@ -92,12 +93,33 @@ namespace Listenarr.Application.Audiobooks.Contracts
             string? source = "scan",
             CancellationToken cancellationToken = default);
 
+        /// <summary>
+        /// Atomically establish missing placement and claim a newly discovered
+        /// file. Only authoritative scans with verified attribution may call this.
+        /// </summary>
+        Task<bool> ClaimScannedFileWithInitialPlacementAsync(
+            Audiobook audiobook,
+            IAudiobookFileRegistrationLease registrationLease,
+            string plannedBasePath,
+            string source,
+            CancellationToken cancellationToken = default);
+
         Task<bool> RefreshPhysicalGenerationAsync(
             Audiobook audiobook,
             int fileId,
             string? expectedPhysicalObjectIdentity,
             IAudiobookFileRegistrationLease registrationLease,
             string? source = "scan",
+            CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Refresh metadata for an already-owned path using a live read lease.
+        /// Does not enroll, replace, or clear path or physical-generation identity.
+        /// </summary>
+        Task<bool> RefreshMetadataAsync(
+            Audiobook audiobook,
+            int fileId,
+            IAudiobookFileRegistrationLease registrationLease,
             CancellationToken cancellationToken = default);
 
         Task<bool> RollbackPhysicalGenerationClaimAsync(

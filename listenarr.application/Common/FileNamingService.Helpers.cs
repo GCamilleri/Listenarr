@@ -5,7 +5,6 @@
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
-using Listenarr.Application.Common.Naming;
 using Listenarr.Domain.Common;
 using Microsoft.Extensions.Logging;
 namespace Listenarr.Application.Common
@@ -70,13 +69,11 @@ namespace Listenarr.Application.Common
             return result;
         }
 
-        // Both overloads defer to the one shared builder so every naming flow emits the
-        // same token set with the same rules. See NamingVariableBuilder for those rules.
-        private static Dictionary<string, object> BuildVariables(AudioMetadata metadata)
-            => NamingVariableBuilder.FromAudioMetadata(metadata);
+        private static Dictionary<string, object> BuildVariables(AudioMetadata metadata) =>
+            AudiobookNamingTokens.ForAudio(metadata);
 
-        private static Dictionary<string, object> BuildVariables(AudibleBookMetadata metadata)
-            => NamingVariableBuilder.FromAudibleMetadata(metadata);
+        private static Dictionary<string, object> BuildVariables(AudibleBookMetadata metadata) =>
+            AudiobookNamingTokens.ForCatalog(metadata);
 
         private static HashSet<char> BuildPortableInvalidFileNameChars()
         {

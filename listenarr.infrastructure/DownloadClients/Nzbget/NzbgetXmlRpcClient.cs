@@ -64,6 +64,7 @@ namespace Listenarr.Infrastructure.DownloadClients.Nzbget
             var content = new StringContent(xmlContent, Encoding.UTF8, "text/xml");
 
             using var httpRequest = new HttpRequestMessage(HttpMethod.Post, baseUrl) { Content = content };
+            HttpDiagnosticContext.ForNzbget(request.MethodName, baseUrl, [client.Username, client.Password]).Apply(httpRequest);
             var authHeader = BuildAuthHeader(client);
             if (authHeader != null)
             {
@@ -75,23 +76,37 @@ namespace Listenarr.Infrastructure.DownloadClients.Nzbget
 
             if (!response.IsSuccessStatusCode)
             {
-                throw new HttpRequestException($"NZBGet XML-RPC error: {response.StatusCode} - {responseBody}", null, response.StatusCode);
+                throw new HttpRequestException($"NZBGet XML-RPC error: {response.StatusCode}.", null, response.StatusCode);
             }
 
-            var doc = XDocument.Parse(responseBody);
+            XDocument doc;
+            try
+            {
+                doc = XDocument.Parse(responseBody);
+            }
+            catch (System.Xml.XmlException ex)
+            {
+                throw new System.Xml.XmlException("NZBGet returned invalid XML.", null, ex.LineNumber, ex.LinePosition);
+            }
             var fault = doc.Root?.Element("fault");
             if (fault != null)
             {
-                var faultStruct = fault.Descendants("member").ToDictionary(
-                    m => m.Element("name")?.Value ?? string.Empty,
-                    m => m.Element("value")?.Value ?? string.Empty
-                );
-                var faultString = faultStruct.GetValueOrDefault("faultString", "Unknown error");
-                throw new Exception($"NZBGet XML-RPC fault: {faultString}");
+                var code = fault.Descendants("member").FirstOrDefault(member => member.Element("name")?.Value == "faultCode")?.Element("value")?.Value;
+                var safeCode = int.TryParse(code, NumberStyles.Integer, CultureInfo.InvariantCulture, out var numericCode) ? numericCode.ToString(CultureInfo.InvariantCulture) : "unknown";
+                throw new Exception($"NZBGet XML-RPC fault (code={safeCode}).");
             }
 
-            return doc.Root?.Element("params")?.Element("param")?.Element("value")
-                ?? throw new Exception("Invalid XML-RPC response");
+            var root = doc.Root;
+            var parameters = root?.Element("params");
+            var parameter = parameters?.Element("param");
+            var value = parameter?.Element("value");
+            if (root?.Name != "methodResponse" || root.Elements().Count() != 1 ||
+                parameters?.Elements().Count() != 1 || parameter?.Elements().Count() != 1 || value == null ||
+                new[] { root, parameters, parameter }.Any(element => element!.Nodes().OfType<XText>().Any(text => !string.IsNullOrWhiteSpace(text.Value))))
+            {
+                throw new InvalidOperationException("Invalid or ambiguous XML-RPC response.");
+            }
+            return value;
         }
 
         private static XElement SerializeValue(object value)

@@ -36,6 +36,7 @@ namespace Listenarr.Domain.Audiobooks
         public string? SeriesNumber { get; set; }
         public List<AudiobookSeriesMembership>? SeriesMemberships { get; set; }
         public string? Description { get; set; }
+        public DateTime? Added { get; set; }
         public List<string>? Genres { get; set; }
         public List<string>? Tags { get; set; }
         public List<string>? Narrators { get; set; }
@@ -91,10 +92,6 @@ namespace Listenarr.Domain.Audiobooks
                 Title = Title ?? string.Empty,
                 Subtitle = Subtitle,
                 Edition = Edition,
-                // Carry the list, not just the joined string: the naming builder takes
-                // {Author} from the first author, and a joined Artist would otherwise make
-                // a co-authored book land in "Sanderson, Jordan/" on this path alone.
-                Authors = Authors,
                 Artist = (Authors != null && Authors.Any()) ? string.Join(", ", Authors) : string.Empty,
                 AlbumArtist = (Authors != null && Authors.Any()) ? string.Join(", ", Authors) : string.Empty,
                 Narrator = (Narrators != null && Narrators.Any())

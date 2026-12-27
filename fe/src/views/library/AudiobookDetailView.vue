@@ -624,7 +624,10 @@
             </label>
           </div>
           <p v-if="deleteCapabilities?.reason" class="warning-text">
-            {{ deleteCapabilities.reason }} The audiobook can still be removed from the library.
+            {{ deleteCapabilities.reason }}
+            <span v-if="deleteCapabilities.canRemoveFromLibrary">
+              The audiobook can still be removed from the library.
+            </span>
           </p>
         </div>
       </template>
@@ -667,18 +670,31 @@
   <RenamePreviewModal
     :visible="showOrganizeModal"
     :audiobook-ids="audiobook ? [audiobook.id] : []"
+    :title="isOrganizeFromRepair ? REPAIR_ORGANIZE_TITLE : undefined"
+    :can-go-back="isOrganizeFromRepair"
+    @back="backToRepair"
     @close="showOrganizeModal = false"
     @done="handleOrganizeDone"
+  />
+
+  <RepairBooksModal
+    :visible="showRepairModal"
+    :audiobook-ids="audiobook ? [audiobook.id] : []"
+    :is-resumed="isRepairResumed"
+    @close="showRepairModal = false"
+    @done="handleRepairDone"
+    @organize="organizeAfterRepair"
   />
 </template>
 
 <script setup lang="ts">
+import { getApiDisplayMessage } from '@/services/apiErrors'
+import type { AudibleBookMetadata } from '@/types'
 import { ref, onMounted, onUnmounted, watch, computed, type Component } from 'vue'
 import { useToast } from '@/services/toastService'
 import type { Audiobook as AudiobookType } from '@/types'
 import { useRoute, useRouter } from 'vue-router'
 import { useLibraryStore } from '@/stores/library'
-import { useConfigurationStore } from '@/stores/configuration'
 import { useRootFoldersStore } from '@/stores/rootFolders'
 import { useScanNotificationsStore } from '@/stores/scanNotifications'
 import { useFilesystemReadinessStore } from '@/stores/filesystemReadiness'
@@ -701,11 +717,12 @@ import { safeText, stripHtmlAndNormalize } from '@/utils/textUtils'
 import { logger } from '@/utils/logger'
 import { errorTracking } from '@/services/errorTracking'
 import { useProtectedImages } from '@/composables/useProtectedImages'
-import { preparePhysicalDeleteRetry } from '@/composables/useMutationSemanticsConfirmation'
 import { buildAudibleProductUrl } from '@/utils/marketDomains'
 import EditAudiobookModal from '@/components/domain/audiobook/EditAudiobookModal.vue'
 import ManualSearchModal from '@/components/domain/search/ManualSearchModal.vue'
 import RenamePreviewModal from '@/components/domain/organize/RenamePreviewModal.vue'
+import RepairBooksModal from '@/components/domain/repair/RepairBooksModal.vue'
+import { REPAIR_ORGANIZE_TITLE } from '@/utils/repair'
 import CustomSelect from '@/components/form/CustomSelect.vue'
 import DeleteConfirmationModal from '@/components/feedback/DeleteConfirmationModal.vue'
 import { Pill } from '@/components/base'
@@ -716,6 +733,7 @@ import {
   PhSpinner,
   PhMagnifyingGlass,
   PhFolderOpen,
+  PhWrench,
   PhTrash,
   PhClock,
   PhFolder,
@@ -748,7 +766,6 @@ import {
 const route = useRoute()
 const router = useRouter()
 const libraryStore = useLibraryStore()
-const configStore = useConfigurationStore()
 const rootFoldersStore = useRootFoldersStore()
 const scanNotificationsStore = useScanNotificationsStore()
 const filesystemReadinessStore = useFilesystemReadinessStore()
@@ -759,6 +776,7 @@ type DetailTab = 'details' | 'files' | 'history'
 const audiobook = ref<Audiobook | null>(null)
 const loading = ref(true)
 const error = ref<string | null>(null)
+const previewBasePath = ref('')
 const activeTab = ref<DetailTab>('details')
 const showDeleteDialog = ref(false)
 const showManualSearchModal = ref(false)
@@ -771,6 +789,8 @@ const scanning = ref(false)
 const rescanningMetadata = ref(false)
 const weakStorageMissingFiles = ref<WeakStorageMissingFilesResponse>({ items: [] })
 let weakStorageMissingFilesRequestId = 0
+let scanDetailRefreshRequestId = 0
+let detailViewUnmounted = false
 const trackedScanJob = computed(() => {
   const currentBookId = audiobook.value?.id
   if (!currentBookId) return undefined
@@ -795,6 +815,11 @@ const displayedScanStatus = computed(() => {
 })
 const showEditModal = ref(false)
 const showOrganizeModal = ref(false)
+// Organize opened by Repair, as its last step
+const isOrganizeFromRepair = ref(false)
+const showRepairModal = ref(false)
+// Repair shown again by Back from its step 3 (Organize): as it was left
+const isRepairResumed = ref(false)
 const showMoreActions = ref(false)
 
 // History state
@@ -886,6 +911,20 @@ const topActions = computed<DetailTopAction[]>(() => [
     },
   },
   {
+    key: 'repair',
+    label: 'Repair Book',
+    title: 'Repair Book',
+    ariaLabel: 'Repair Book',
+    icon: PhWrench,
+    disabled: !audiobook.value,
+    desktopGroup: 'secondary',
+    desktopClass: 'warning',
+    onClick: () => {
+      isRepairResumed.value = false
+      showRepairModal.value = true
+    },
+  },
+  {
     key: 'organize',
     label: 'Organize Files',
     title: 'Organize Files',
@@ -894,6 +933,7 @@ const topActions = computed<DetailTopAction[]>(() => [
     disabled: !audiobook.value?.files?.length && !audiobook.value?.filePath,
     desktopGroup: 'secondary',
     onClick: () => {
+      isOrganizeFromRepair.value = false
       showOrganizeModal.value = true
     },
   },
@@ -941,6 +981,7 @@ type DetailTopAction = {
     | 'monitor'
     | 'edit'
     | 'rescan-metadata'
+    | 'repair'
     | 'organize'
     | 'delete'
   label: string
@@ -1100,58 +1141,66 @@ const coverImageUrl = computed(() => {
 
 // Show a base path even when no files exist yet by falling back to configured default root folder
 const displayBasePath = computed(() => {
-  // Prefer server-provided basePath
   const server = audiobook.value?.basePath
   if (server && server.length > 0) return server
 
-  const settings = configStore.applicationSettings
-  if (!settings) return ''
-
-  // Use default root folder path, fallback to legacy outputPath
-  const defaultRoot = rootFoldersStore.defaultFolder
-  const root = (defaultRoot?.path || settings.outputPath || '').trim()
-  const pattern = (settings.folderNamingPattern || settings.fileNamingPattern || '').trim()
-  if (!root || !pattern) return root || ''
-
-  const author =
-    audiobook.value?.authors && audiobook.value.authors[0]
-      ? audiobook.value.authors[0]
-      : 'Unknown Author'
-  const series = audiobook.value?.series || ''
-  const title = audiobook.value?.title || 'Unknown Title'
-  const year = audiobook.value?.publishYear || ''
-  const seriesNumber = audiobook.value?.seriesNumber || ''
-
-  // Basic variable replacement mirroring server pattern keys
-  let relative = pattern
-    .replace(/\{Author(?::[^}]+)?\}/gi, sanitizePathComponent(author))
-    .replace(/\{Series(?::[^}]+)?\}/gi, sanitizePathComponent(series))
-    .replace(/\{Title(?::[^}]+)?\}/gi, sanitizePathComponent(title))
-    .replace(/\{Year(?::[^}]+)?\}/gi, year)
-    .replace(/\{SeriesNumber(?::[^}]+)?\}/gi, seriesNumber)
-
-  // Remove file-level variables (Disk/Chapter/Quality) if present
-  relative = relative
-    .replace(/\{DiskNumber(?::[^}]+)?\}/gi, '')
-    .replace(/\{ChapterNumber(?::[^}]+)?\}/gi, '')
-    .replace(/\{Quality(?::[^}]+)?\}/gi, '')
-
-  // Normalize repeated slashes and trim
-  relative = relative.replace(/[\\/]{2,}/g, '/').replace(/^\/+|\/+$/g, '')
-
-  const combined = joinPaths(root, relative)
-  // Base path should be the directory containing the files -> strip the last segment
-  const parts = combined.split(/[/\\]+/).filter(Boolean)
-  if (parts.length <= 1) return combined
-  const dir = parts.slice(0, -1).join('/')
-  return dir
+  return previewBasePath.value
 })
 
-function sanitizePathComponent(s?: string): string {
-  if (!s) return 'Unknown'
-  // Replace invalid filename chars with underscore
-  return s.replace(/[\\/:*?"<>|]/g, '_').trim() || 'Unknown'
+const previewDestinationRoot = computed(() => rootFoldersStore.defaultFolder?.path || '')
+
+// Catalog naming and primary-series normalization share this input. Display-only
+// metadata must not trigger another path request.
+const previewInput = computed(() => {
+  const book = audiobook.value
+  if (!book || book.basePath?.trim()) return null
+
+  const metadata: AudibleBookMetadata = {
+    title: book.title || 'Unknown Title',
+    subtitle: book.subtitle || '',
+    authors: book.authors || [],
+    publishYear: book.publishYear || '',
+    series: book.series || '',
+    seriesNumber: book.seriesNumber || '',
+    seriesMemberships: book.seriesMemberships || [],
+    narrators: book.narrators || [],
+    asin: book.asin || '',
+    publisher: book.publisher || '',
+    language: book.language || '',
+    edition: book.edition || '',
+  }
+  return { bookId: book.id, root: previewDestinationRoot.value, metadata }
+})
+
+const previewBasePathKey = computed(() => JSON.stringify(previewInput.value))
+let previewBasePathRequestId = 0
+
+async function refreshPreviewBasePath() {
+  const requestId = ++previewBasePathRequestId
+  const input = previewInput.value
+  previewBasePath.value = ''
+  if (!input) return
+
+  try {
+    const response = await apiService.previewLibraryPath(input.metadata, input.root || undefined)
+    if (requestId !== previewBasePathRequestId) return
+
+    previewBasePath.value = response?.fullPath || response?.root || ''
+  } catch (err) {
+    if (requestId !== previewBasePathRequestId) return
+
+    logger.debug('Failed to load audiobook path preview', err)
+    previewBasePath.value = input.root
+  }
 }
+
+watch(
+  previewBasePathKey,
+  () => {
+    void refreshPreviewBasePath()
+  },
+  { immediate: true },
+)
 
 function getLegacyIsbnValues(raw: unknown): string[] {
   if (Array.isArray(raw)) {
@@ -1260,9 +1309,6 @@ onMounted(async () => {
     if (!audiobook.value) return
     if (String(job.audiobookId) !== String(audiobook.value.id)) return
     scanNotificationsStore.applyUpdate(job)
-    if (job.status.toLowerCase() === 'completed') {
-      void loadWeakStorageMissingFiles()
-    }
   })
 
   // subscribe to AudiobookUpdate messages and merge detail when this audiobook is updated (e.g., after a move)
@@ -1310,6 +1356,9 @@ function handleClickOutside() {
 }
 
 onUnmounted(() => {
+  detailViewUnmounted = true
+  previewBasePathRequestId++
+  scanDetailRefreshRequestId++
   document.removeEventListener('click', handleClickOutside)
   try {
     if (audiobookUpdateUnsub) audiobookUpdateUnsub()
@@ -1326,8 +1375,74 @@ watch(
   },
 )
 
-async function loadAudiobook() {
-  loading.value = true
+let lastHandledTerminalScanJobId: string | null = null
+watch(
+  () => route.params.id,
+  () => {
+    scanDetailRefreshRequestId++
+  },
+)
+watch(
+  () =>
+    [
+      trackedScanJob.value?.jobId,
+      trackedScanJob.value?.status,
+      trackedScanJob.value?.error,
+    ] as const,
+  async ([jobId, status, scanError]) => {
+    if (!jobId || !status) return
+    const normalizedStatus = status.toLowerCase()
+    if (normalizedStatus !== 'completed' && normalizedStatus !== 'failed') return
+    if (lastHandledTerminalScanJobId === jobId) return
+    lastHandledTerminalScanJobId = jobId
+
+    if (normalizedStatus === 'completed') {
+      await refreshAudiobookAfterScan(jobId)
+      return
+    }
+
+    const toast = useToast()
+    toast.error('Scan failed', scanError || 'The audiobook scan did not complete successfully.')
+  },
+  { flush: 'post' },
+)
+
+async function refreshAudiobookAfterScan(jobId: string) {
+  const id = audiobook.value?.id ?? parseInt(route.params.id as string)
+  const routeId = String(route.params.id)
+  const requestId = ++scanDetailRefreshRequestId
+  const isCurrent = () =>
+    !detailViewUnmounted &&
+    requestId === scanDetailRefreshRequestId &&
+    audiobook.value?.id === id &&
+    parseInt(routeId, 10) === id &&
+    String(route.params.id) === routeId &&
+    trackedScanJob.value?.jobId === jobId
+  try {
+    let refreshed: Audiobook | null = null
+    if (typeof apiService.getAudiobook === 'function') {
+      refreshed = await apiService.getAudiobook(id)
+    } else {
+      await libraryStore.fetchLibrary()
+      refreshed = libraryStore.audiobooks.find((candidate) => candidate.id === id) ?? null
+    }
+
+    if (!isCurrent()) return
+    if (refreshed) {
+      audiobook.value = refreshed
+      await afterLoad(isCurrent)
+    }
+  } catch (err) {
+    logger.debug('Unable to refresh audiobook after scan completion', err)
+  }
+
+  if (isCurrent()) await loadWeakStorageMissingFiles()
+}
+
+// Quietly: the book shown until the new one is in, without the page's loading state (a dialog
+// is open over it)
+async function loadAudiobook({ isQuiet = false } = {}) {
+  if (!isQuiet) loading.value = true
   error.value = null
 
   try {
@@ -1358,7 +1473,7 @@ async function loadAudiobook() {
       error.value = 'Audiobook not found'
     }
   } catch (err) {
-    error.value = err instanceof Error ? err.message : 'Failed to load audiobook'
+    error.value = getApiDisplayMessage(err, 'Failed to load audiobook')
     errorTracking.captureException(err as Error, {
       component: 'AudiobookDetailView',
       operation: 'loadAudiobook',
@@ -1370,9 +1485,11 @@ async function loadAudiobook() {
 }
 
 // After loading audiobook, also fetch quality profiles so we can display the assigned profile
-async function afterLoad() {
-  await loadQualityProfilesForDetail()
-  await loadIdentifiersForDetail()
+async function afterLoad(isCurrent: () => boolean = () => true) {
+  await loadQualityProfilesForDetail(isCurrent)
+  if (!isCurrent()) return
+  await loadIdentifiersForDetail(isCurrent)
+  if (!isCurrent()) return
   try {
     const img = audiobook.value?.imageUrl
     if (img) {
@@ -1385,21 +1502,22 @@ async function afterLoad() {
   } catch {}
 }
 
-async function loadQualityProfilesForDetail() {
+async function loadQualityProfilesForDetail(isCurrent: () => boolean = () => true) {
   try {
-    qualityProfiles.value = await apiService.getQualityProfiles()
+    const profiles = await apiService.getQualityProfiles()
+    if (isCurrent()) qualityProfiles.value = profiles
   } catch (err) {
     logger.warn('Failed to load quality profiles for detail view:', err)
   }
 }
 
-async function loadIdentifiersForDetail() {
+async function loadIdentifiersForDetail(isCurrent: () => boolean = () => true) {
   const id = audiobook.value?.id
   if (!id || typeof apiService.getAudiobookIdentifiers !== 'function') return
 
   try {
     const response = await apiService.getAudiobookIdentifiers(id)
-    if (!audiobook.value || audiobook.value.id !== id) return
+    if (!isCurrent() || !audiobook.value || audiobook.value.id !== id) return
     audiobook.value = {
       ...audiobook.value,
       identifiers: Array.isArray(response?.identifiers) ? response.identifiers : [],
@@ -1479,7 +1597,7 @@ async function rescanMetadata() {
       operation: 'rescanMetadata',
       metadata: { audiobookId: audiobook.value?.id },
     })
-    toast.error('Metadata rescan failed', err instanceof Error ? err.message : String(err))
+    toast.error('Metadata rescan failed', getApiDisplayMessage(err, String(err)))
   } finally {
     rescanningMetadata.value = false
   }
@@ -1495,7 +1613,7 @@ async function loadHistory() {
     historyEntries.value = await apiService.getHistoryByAudiobookId(audiobook.value.id)
     logger.debug('Loaded history:', historyEntries.value)
   } catch (err) {
-    historyError.value = err instanceof Error ? err.message : 'Failed to load history'
+    historyError.value = getApiDisplayMessage(err, 'Failed to load history')
     logger.error('Failed to load history:', err)
   } finally {
     historyLoading.value = false
@@ -1551,7 +1669,7 @@ async function scanFiles() {
     })
     // Show a non-blocking toast instead of an alert
     const toast = useToast()
-    toast.error('Scan failed', err instanceof Error ? err.message : String(err))
+    toast.error('Scan failed', getApiDisplayMessage(err, String(err)))
   } finally {
     scanning.value = false
   }
@@ -1603,7 +1721,7 @@ async function confirmMissingFileRecords() {
     const toast = useToast()
     toast.error(
       'Missing records changed',
-      error instanceof Error ? error.message : 'Scan the audiobook again and retry.',
+      getApiDisplayMessage(error, 'Scan the audiobook again and retry.'),
     )
   }
 }
@@ -1670,10 +1788,6 @@ async function executeDelete() {
     const success = await libraryStore.removeFromLibrary(audiobook.value.id, {
       deleteFiles: shouldDeleteFiles,
       deleteFolder: shouldDeleteFolder,
-      retryAfterBlockedMutation: shouldDeleteFiles
-        ? (error) =>
-            preparePhysicalDeleteRetry(error, audiobook.value!.id, audiobook.value?.basePath)
-        : undefined,
     })
     if (success) {
       const toast = useToast()
@@ -1714,7 +1828,7 @@ function unavailableDeleteCapabilities(): AudiobookDeleteCapabilities {
     canRemoveFromLibrary: true,
     canDeleteTrackedFiles: false,
     canDeleteFolder: false,
-    reason: 'Physical-delete safety could not be checked.',
+    reason: 'Filesystem delete capability could not be checked.',
     fallbackAction: 'RemoveFromLibraryOnly',
   }
 }
@@ -1742,6 +1856,26 @@ function closeEditModal() {
 async function handleEditSaved() {
   // Refresh the audiobook data after edit
   await loadAudiobook()
+}
+
+async function handleRepairDone() {
+  showRepairModal.value = false
+  await loadAudiobook()
+}
+
+async function organizeAfterRepair() {
+  showRepairModal.value = false
+  isOrganizeFromRepair.value = true
+  showOrganizeModal.value = true
+  // Organize reads its previews from the server: the book behind is refreshed meanwhile, quietly
+  await loadAudiobook({ isQuiet: true })
+}
+
+// Back from Organize to Repair's step 2, as it was left
+function backToRepair() {
+  showOrganizeModal.value = false
+  isRepairResumed.value = true
+  showRepairModal.value = true
 }
 
 async function handleOrganizeDone() {

@@ -9,9 +9,10 @@ namespace Listenarr.Application.Audiobooks.Monitoring
 {
     public partial class SeriesMonitoringService : ISeriesMonitoringService
     {
-        private static AudibleBookMetadata MapToMetadata(AudibleSearchResult book)
+        private static AudibleBookMetadata MapToMetadata(AudibleSearchResult book, string? region)
         {
-            var primarySeries = book.Series?.FirstOrDefault();
+            var seriesMemberships = MetadataConverters.BuildSeriesMemberships(book.Series);
+            var primarySeries = AudiobookSeriesMembershipHelper.GetPrimaryMembership(seriesMemberships);
             var runtime = book.LengthMinutes ?? book.RuntimeLengthMin ?? book.RuntimeMinutes;
 
             return new AudibleBookMetadata
@@ -38,12 +39,14 @@ namespace Listenarr.Application.Audiobooks.Monitoring
                     .Where(genre => !string.IsNullOrWhiteSpace(genre))
                     .Cast<string>()
                     .ToList(),
-                Series = primarySeries?.Name,
-                SeriesNumber = primarySeries?.Position,
+                SeriesMemberships = seriesMemberships,
+                Series = primarySeries?.SeriesName,
+                SeriesNumber = primarySeries?.SeriesNumber,
                 PublishedDate = book.ReleaseDate,
                 PublishYear = TryExtractPublishYear(book.ReleaseDate),
                 Isbn = string.IsNullOrWhiteSpace(book.Isbn) ? new List<string>() : new List<string> { book.Isbn },
-                Source = "Audible"
+                Source = "Audible",
+                Region = region
             };
         }
 
@@ -136,6 +139,11 @@ namespace Listenarr.Application.Audiobooks.Monitoring
         private static string NormalizeRegion(string? region)
         {
             return AudiobookIdentifierNormalizer.NormalizeRegion(region) ?? "us";
+        }
+
+        private static string ResolveEffectiveRegion(string? storedRegion)
+        {
+            return AudibleRequestHelper.ResolveSupportedRegion(NormalizeRegion(storedRegion));
         }
 
         private static string NormalizeLanguage(string? language, bool fallbackToEnglish)

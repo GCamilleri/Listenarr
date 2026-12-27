@@ -18,7 +18,7 @@
 <template>
   <Modal :visible="visible" size="lg" @close="handleClose">
     <template #header>
-      <ModalHeader title="Organize Files" :icon="PhFolderOpen" @close="handleClose" />
+      <ModalHeader :title="title" :icon="PhFolderOpen" @close="handleClose" />
     </template>
 
     <template #default>
@@ -151,7 +151,7 @@
               />
               <span class="result-title">{{ titleFor(result.audiobookId) }}</span>
               <span class="result-detail">
-                {{ result.success ? 'Organized successfully' : result.error || 'Organize failed' }}
+                {{ resultDetail(result) }}
               </span>
             </div>
           </div>
@@ -162,7 +162,20 @@
     <template #footer>
       <ModalFooter :showCancel="false">
         <template #left>
-          <button type="button" class="btn cancel-button" @click="handleClose">
+          <!-- Opened as another dialog's step (Repair): Back to it instead of Cancel, until it has
+               organized -->
+          <button
+            v-if="canGoBack && !finished"
+            type="button"
+            class="btn cancel-button"
+            :disabled="executing"
+            data-testid="organize-back"
+            @click="emit('back')"
+          >
+            <PhArrowLeft :size="16" />
+            Back
+          </button>
+          <button v-else type="button" class="btn cancel-button" @click="handleClose">
             <PhX :size="16" />
             {{ finished ? 'Close' : 'Cancel' }}
           </button>
@@ -200,8 +213,10 @@
 </template>
 
 <script setup lang="ts">
+import { getApiDisplayMessage } from '@/services/apiErrors'
 import { computed, ref, watch } from 'vue'
 import {
+  PhArrowLeft,
   PhCheckCircle,
   PhCheckSquare,
   PhFolderOpen,
@@ -220,16 +235,24 @@ const props = withDefaults(
   defineProps<{
     visible?: boolean
     audiobookIds?: number[]
+    // Opened by another dialog's last step (Repair): its title says which
+    title?: string
+    // That dialog can be gone back to: Back instead of Cancel
+    canGoBack?: boolean
   }>(),
   {
     visible: false,
     audiobookIds: () => [],
+    title: 'Organize Files',
+    canGoBack: false,
   },
 )
 
 const emit = defineEmits<{
   close: []
   done: []
+  // Back to the dialog it is a step of
+  back: []
 }>()
 
 const filesystemReadinessStore = useFilesystemReadinessStore()
@@ -272,7 +295,7 @@ async function load() {
     selected.value = new Set(changedPreviews.value.map((preview) => preview.audiobookId))
     loaded.value = true
   } catch (err) {
-    error.value = err instanceof Error ? err.message : 'Failed to load organize preview.'
+    error.value = getApiDisplayMessage(err, 'Failed to load organize preview.')
   } finally {
     loading.value = false
   }
@@ -287,7 +310,7 @@ async function confirm() {
       currentFolderSemantics: preview.currentFolderSemantics,
       newFolderPath: preview.folderChanged ? preview.newFolderPath : undefined,
       fileRenames: preview.fileRenames
-        .filter((entry) => entry.changed)
+        .filter((entry) => preview.folderChanged || entry.changed)
         .map((entry) => ({
           fileId: entry.fileId,
           currentPath: entry.currentPath || '',
@@ -305,7 +328,7 @@ async function confirm() {
     results.value = await apiService.executeRename(operations)
     finished.value = true
   } catch (err) {
-    error.value = err instanceof Error ? err.message : 'Failed to organize files.'
+    error.value = getApiDisplayMessage(err, 'Failed to organize files.')
   } finally {
     executing.value = false
   }
@@ -327,6 +350,14 @@ function toggleSelected(id: number) {
     next.add(id)
   }
   selected.value = next
+}
+
+function resultDetail(result: RenameResult) {
+  if (!result.success) return result.error || 'Organize failed'
+  const retainedCount = result.renamedFiles.filter((file) => file.sourceRetained).length
+  return retainedCount > 0
+    ? `Organized successfully; original sources retained for ${retainedCount} file${retainedCount === 1 ? '' : 's'}.`
+    : 'Organized successfully'
 }
 
 function titleFor(audiobookId: number) {
